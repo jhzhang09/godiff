@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -127,17 +129,39 @@ func (w *window) commentCard(cm *comment, f *fileState) {
 		s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 			ui.Text(cm.label()).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted), s.Grow(1))
-			if w.source.kind == sourcePull || w.source.kind == sourceMergeRequest {
-				ui.Button("Post").Disabled(cm.posting).OnClick(func() {
+			if w.source.kind == sourcePull {
+				ui.PrimaryButton(w.t("pr.add_to_review")).Disabled(cm.posting).OnClick(func() {
 					cm.text = cm.textSig.Peek()
-					if w.source.kind == sourcePull {
-						w.postReviewComment(cm)
-					} else {
-						w.postMRComment(cm)
-					}
+					w.addPendingReviewComment(cm)
+				})
+				ui.Button(w.t("pr.post_single")).Disabled(cm.posting).OnClick(func() {
+					cm.text = cm.textSig.Peek()
+					w.postReviewComment(cm)
+				})
+			} else if w.source.kind == sourceMergeRequest {
+				ui.Button(w.t("comment.post")).Disabled(cm.posting).OnClick(func() {
+					cm.text = cm.textSig.Peek()
+					w.postMRComment(cm)
 				})
 			}
-			ui.Button("Discard").OnClick(func() {
+			ui.Button(w.t("comment.insert_suggestion")).OnClick(func() {
+				var snippet []string
+				if f != nil && cm.side == sideNew && len(f.newLines) > 0 {
+					lo := max(1, cm.start)
+					hi := min(len(f.newLines), cm.line)
+					for ln := lo; ln <= hi; ln++ {
+						snippet = append(snippet, f.newLines[ln-1])
+					}
+				}
+				block := "```suggestion\n" + strings.Join(snippet, "\n") + "\n```"
+				cur := strings.TrimSpace(cm.textSig.Peek())
+				if cur != "" {
+					block = cur + "\n\n" + block
+				}
+				cm.textSig.Set(block)
+				cm.text = block
+			})
+			ui.Button(w.t("diff.discard")).OnClick(func() {
 				if cm.pending() {
 					w.discardComment.Set(cm)
 					w.discardOpen.Set(true)
@@ -146,7 +170,7 @@ func (w *window) commentCard(cm *comment, f *fileState) {
 				}
 			})
 		})
-		inp := ui.TextInput(cm.textSig).Placeholder("Write a review comment…").
+		inp := ui.TextInput(cm.textSig).Placeholder(func() string { return w.t("comment.placeholder") }).
 			OnChange(func() {
 				cm.text = cm.textSig.Peek()
 			})
@@ -175,6 +199,94 @@ func (w *window) commentCard(cm *comment, f *fileState) {
 			ui.Text(cm.postErr).Style(s.FontSize(11), s.TextColor(pal.delText))
 		}, nil)
 	})
+}
+
+type commentSegment struct {
+	IsSuggestion bool
+	Text         string
+}
+
+func parseSuggestionBlocks(body string) []commentSegment {
+	var out []commentSegment
+	rest := body
+	for {
+		idx := strings.Index(rest, "```suggestion")
+		if idx < 0 {
+			if strings.TrimSpace(rest) != "" {
+				out = append(out, commentSegment{Text: strings.TrimSpace(rest)})
+			}
+			break
+		}
+		if idx > 0 {
+			if pre := strings.TrimSpace(rest[:idx]); pre != "" {
+				out = append(out, commentSegment{Text: pre})
+			}
+		}
+		after := rest[idx+len("```suggestion"):]
+		after = strings.TrimPrefix(after, "\r\n")
+		after = strings.TrimPrefix(after, "\n")
+		end := strings.Index(after, "```")
+		if end < 0 {
+			out = append(out, commentSegment{IsSuggestion: true, Text: strings.TrimRight(after, "\r\n")})
+			break
+		}
+		out = append(out, commentSegment{IsSuggestion: true, Text: strings.TrimRight(after[:end], "\r\n")})
+		rest = after[end+3:]
+	}
+	return out
+}
+
+func (w *window) renderCommentBody(pal *palette, body string, onApply func(suggestion string)) {
+	segs := parseSuggestionBlocks(body)
+	if len(segs) == 0 {
+		ui.Text(body).Style(s.FontSize(12))
+		return
+	}
+	ui.Column().Style(s.Gap(6), s.Width(s.Fill)).Children(func() {
+		for _, seg := range segs {
+			sg := seg
+			if !sg.IsSuggestion {
+				ui.Text(sg.Text).Style(s.FontSize(12))
+				continue
+			}
+			ui.Column().Style(s.Width(s.Fill), s.Radius(6), s.BorderWidth(1), s.BorderColor(pal.addBar.Alpha(0.45)),
+				s.Background(pal.addBg), s.Padding(6, 8), s.Gap(4)).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+					ui.Text(w.t("comment.suggested_change")).Style(s.FontSize(10), s.FontWeight(s.Bold), s.TextColor(pal.addText), s.Grow(1))
+					if onApply != nil {
+						ui.Button(w.t("comment.apply_suggestion")).OnClick(func() { onApply(sg.Text) })
+					}
+				})
+				ui.Text(sg.Text).Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(pal.addText))
+			})
+		}
+	})
+}
+
+func (w *window) applySuggestionToFile(path string, firstLine, lastLine int, replacement string) {
+	if w.repo == nil || path == "" || firstLine <= 0 || lastLine < firstLine {
+		return
+	}
+	abs := filepath.Join(w.repo.Root, filepath.FromSlash(path))
+	data, err := os.ReadFile(abs)
+	if err != nil {
+		return
+	}
+	lines := strings.Split(string(data), "\n")
+	if lastLine > len(lines) {
+		return
+	}
+	repLines := strings.Split(replacement, "\n")
+	var next []string
+	next = append(next, lines[:firstLine-1]...)
+	next = append(next, repLines...)
+	next = append(next, lines[lastLine:]...)
+	if err := os.WriteFile(abs, []byte(strings.Join(next, "\n")), 0o644); err == nil {
+		if c := ui.Current(); c != nil {
+			c.Toast("Applied suggestion to " + path)
+		}
+		w.refresh()
+	}
 }
 
 // commentsMarkdown writes the pending comments as Markdown, each with the

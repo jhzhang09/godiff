@@ -22,6 +22,8 @@ type PullRequest struct {
 	State        string     `json:"state"` // open or closed
 	Draft        bool       `json:"draft"`
 	Merged       bool       `json:"merged"`
+	Mergeable    *bool      `json:"mergeable"`
+	MergeableState string   `json:"mergeable_state"`
 	User         User       `json:"user"`
 	HTMLURL      string     `json:"html_url"`
 	Base         Branch     `json:"base"`

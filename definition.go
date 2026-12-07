@@ -76,16 +76,13 @@ func wordAtOffset(text string, off int) string {
 // definitionDialog renders the lightweight definition lookup modal.
 func (w *window) definitionDialog() {
 	ui.Dialog(w.defOpen, func(panel ui.Element) {
-		panel.Style(s.Width(680), s.MaxWidth(760), s.Padding(16), s.Gap(12), s.Radius(12),
-			s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border)).Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-				ui.Text(func() string {
-					return fmt.Sprintf("Definition: %s", w.defSymbol.Get())
-				}).Style(s.FontSize(15), s.FontWeight(s.Bold), s.Grow(1))
-				ui.Button("Close").OnClick(func() { w.defOpen.Set(false) })
-			})
+		pal := paletteFor(ui.Current().Theme())
+		panel.Style(append(roostDialogPanelStyle(pal, 680), s.MaxWidth(760))...).Children(func() {
+			roostDialogHeader(pal, iconSearch, func() string {
+				return w.tf("def.title", w.defSymbol.Get())
+			}, func() { w.defOpen.Set(false) })
 			ui.Show(func() bool { return len(w.defMatches.Get()) == 0 }, func() {
-				ui.Text("No local definitions found in this repository.").
+				ui.Text(func() string { return w.t("def.not_found") }).
 					Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.Padding(12, 0))
 			}, func() {
 				ui.Column().Style(s.Gap(6), s.MaxHeight(200), s.Overflow(s.Scroll)).Children(func() {
@@ -142,12 +139,12 @@ func (w *window) definitionDialog() {
 					})
 					ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
 						if w.hasFilePath(loc.Path) {
-							ui.Button("Jump in Diff").OnClick(func() {
+							ui.Button(w.t("def.jump_diff")).OnClick(func() {
 								w.defOpen.Set(false)
 								w.jumpToFileLine(loc.Path, loc.Line)
 							})
 						}
-						ui.PrimaryButton("Open in Editor").OnClick(func() {
+						ui.PrimaryButton(w.t("diff.open_in_editor")).OnClick(func() {
 							w.defOpen.Set(false)
 							abs := filepath.Join(w.repo.Root, filepath.FromSlash(loc.Path))
 							go openEditor(w.settingsSnapshot().EditorCommand, w.repo.Root, abs, loc.Line)

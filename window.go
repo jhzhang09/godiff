@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -38,6 +39,7 @@ const (
 	sourcePull                           // a pull request on GitHub
 	sourceMergeRequest                   // a merge request on GitLab
 	sourcePlan                           // a local Markdown plan file
+	sourceStash                          // a git stash entry
 )
 
 type source struct {
@@ -135,8 +137,79 @@ type window struct {
 	commitPaths    map[string]bool
 	commitTick     *ui.Signal[int]
 	committedFiles int
+	commitAmend    *ui.Signal[bool]
+	commitPush     *ui.Signal[bool]
+	commitAIBusy   *ui.Signal[bool]
+	commitOutput   *ui.Signal[string]
+
+	// Git workflow signals
+	branchStatusSig   *ui.Signal[git.BranchStatus]
+	gitBranchesSig    *ui.Signal[[]git.BranchInfo]
+	gitStashesSig     *ui.Signal[[]git.StashEntry]
+	gitTagsSig        *ui.Signal[[]git.TagInfo]
+	gitReflogSig      *ui.Signal[[]git.ReflogEntry]
+	gitCmdLogSig      *ui.Signal[[]git.CmdLogEntry]
+	gitSubTab         *ui.Signal[int]
+	gitBranchFilter   *ui.Signal[string]
+	gitBusy           *ui.Signal[bool]
+	gitNotice         *ui.Signal[string]
+	gitErr            *ui.Signal[string]
+	gitLogOpen        *ui.Signal[bool]
+	branchPopOpen     *ui.Signal[bool]
+	newBranchOpen     *ui.Signal[bool]
+	newBranchName     *ui.Signal[string]
+	newBranchBase     *ui.Signal[string]
+	stashSaveOpen     *ui.Signal[bool]
+	stashMsg          *ui.Signal[string]
+	stashUntracked    *ui.Signal[bool]
+	newTagOpen        *ui.Signal[bool]
+	newTagName        *ui.Signal[string]
+	newTagRev         *ui.Signal[string]
+	newTagMsg         *ui.Signal[string]
+	resetDialogOpen   *ui.Signal[bool]
+	resetTargetRev    *ui.Signal[string]
+	resetMode         *ui.Signal[int]
+	discardFileOpen   *ui.Signal[bool]
+	discardFileTarget *ui.Signal[*fileState]
+	prCommitSHA       *ui.Signal[string]
+	globalSearchOpen  *ui.Signal[bool]
+	globalSearchQuery *ui.Signal[string]
+	repoSwitcherOpen  *ui.Signal[bool]
+	askAIOpen         *ui.Signal[bool]
+	askAIFile         *ui.Signal[*fileState]
+	askAIQuestion     *ui.Signal[string]
+	askAIAnswer       *ui.Signal[string]
+	askAIBusy               *ui.Signal[bool]
+	askAIErr                *ui.Signal[string]
+	mergePROpen             *ui.Signal[bool]
+	mergePRMethod           *ui.Signal[int]
+	gitCheckoutFailedBranch *ui.Signal[string]
+	gitConfirmOpen          *ui.Signal[bool]
+	gitConfirmTitle         *ui.Signal[string]
+	gitConfirmMsg           *ui.Signal[string]
+	gitConfirmAction        func()
+	renameBranchOpen        *ui.Signal[bool]
+	renameBranchOld         *ui.Signal[string]
+	renameBranchNew         *ui.Signal[string]
+	gitStatusDismissed      *ui.Signal[bool]
+	gitSelectedBranch       *ui.Signal[string]
+	gitCheckoutFailedRemote *ui.Signal[bool]
+	gitLocalOpen            *ui.Signal[bool]
+	gitRemoteOpen           *ui.Signal[bool]
+	historyAllBranches      *ui.Signal[bool]
+	gitShowReflog           *ui.Signal[bool]
+	gitLogFilterRef         *ui.Signal[string]
+	gitTagsOpen             *ui.Signal[bool]
+	gitStashesOpen          *ui.Signal[bool]
+	gitLogWidth             *ui.Signal[float32]
+	gitClosedRefDirs        map[string]bool
+	gitRefDirsTick          *ui.Signal[int]
 
 	helpOpen        *ui.Signal[bool]
+	settingsOpen    *ui.Signal[bool]
+	settingsTab     *ui.Signal[int]
+	ghTestState     *ui.Signal[string]
+	glTestState     *ui.Signal[string]
 	dialogOpen      *ui.Signal[bool]
 	dialogKindSig   *ui.Signal[dialogKind]
 	dialogQuery     *ui.Signal[string]
@@ -156,6 +229,7 @@ type window struct {
 	expandedMD      *ui.Signal[*fileState]
 	reviewScroll    *ui.ScrollState
 	themeTick       *ui.Signal[int]
+	themesApplied   bool
 
 	// Definition lookup
 	defOpen    *ui.Signal[bool]
@@ -202,20 +276,25 @@ type window struct {
 	sessions     map[source]*session
 	closedDirs   map[string]bool
 	history      []git.Commit
-	historyLimit int
+	historyLimit atomic.Int64
 	historyMore  bool
 	historyTick  *ui.Signal[int]
 	historySig   *ui.Signal[[]git.Commit]
 	commitTimes  map[string]commitTime
-	historyBusy  bool
+	historyBusy  atomic.Bool
+	historyGen   atomic.Int64
 	reloaded     map[string]bool
+	watchMu      sync.Mutex
 	sig          string
+	headHash     string
 	unwatchCfg   func()
 	watchStop    chan struct{}
 
 	// Remotes & PR/MR state
 	gh           ghRemote
 	gl           glRemote
+	viewer       github.User
+	agentOverride string
 	pulls        []github.Summary
 	mrs          []gitlab.Summary
 	pullsLoaded  bool
@@ -292,8 +371,77 @@ func newWindow(repo *git.Repo, src source) *window {
 		commitBody:    ui.NewSignal(""),
 		commitPaths:   map[string]bool{},
 		commitTick:    ui.NewSignal(0),
+		commitAmend:   ui.NewSignal(false),
+		commitPush:    ui.NewSignal(false),
+		commitAIBusy:  ui.NewSignal(false),
+		commitOutput:  ui.NewSignal(""),
+
+		branchStatusSig:   ui.NewSignal(git.BranchStatus{}),
+		gitBranchesSig:    ui.NewSignalFunc([]git.BranchInfo(nil), nil),
+		gitStashesSig:     ui.NewSignalFunc([]git.StashEntry(nil), nil),
+		gitTagsSig:        ui.NewSignalFunc([]git.TagInfo(nil), nil),
+		gitReflogSig:      ui.NewSignalFunc([]git.ReflogEntry(nil), nil),
+		gitCmdLogSig:      ui.NewSignalFunc([]git.CmdLogEntry(nil), nil),
+		gitSubTab:         ui.NewSignal(0),
+		gitBranchFilter:   ui.NewSignal(""),
+		gitBusy:           ui.NewSignal(false),
+		gitNotice:         ui.NewSignal(""),
+		gitErr:            ui.NewSignal(""),
+		gitLogOpen:        ui.NewSignal(false),
+		branchPopOpen:     ui.NewSignal(false),
+		newBranchOpen:     ui.NewSignal(false),
+		newBranchName:     ui.NewSignal(""),
+		newBranchBase:     ui.NewSignal(""),
+		stashSaveOpen:     ui.NewSignal(false),
+		stashMsg:          ui.NewSignal(""),
+		stashUntracked:    ui.NewSignal(true),
+		newTagOpen:        ui.NewSignal(false),
+		newTagName:        ui.NewSignal(""),
+		newTagRev:         ui.NewSignal(""),
+		newTagMsg:         ui.NewSignal(""),
+		resetDialogOpen:   ui.NewSignal(false),
+		resetTargetRev:    ui.NewSignal(""),
+		resetMode:         ui.NewSignal(1),
+		discardFileOpen:   ui.NewSignal(false),
+		discardFileTarget: ui.NewSignal[*fileState](nil),
+		prCommitSHA:       ui.NewSignal(""),
+		globalSearchOpen:  ui.NewSignal(false),
+		globalSearchQuery: ui.NewSignal(""),
+		repoSwitcherOpen:  ui.NewSignal(false),
+		askAIOpen:         ui.NewSignal(false),
+		askAIFile:         ui.NewSignal[*fileState](nil),
+		askAIQuestion:     ui.NewSignal(""),
+		askAIAnswer:       ui.NewSignal(""),
+		askAIBusy:               ui.NewSignal(false),
+		askAIErr:                ui.NewSignal(""),
+		mergePROpen:             ui.NewSignal(false),
+		mergePRMethod:           ui.NewSignal(0),
+		gitCheckoutFailedBranch: ui.NewSignal(""),
+		gitConfirmOpen:          ui.NewSignal(false),
+		gitConfirmTitle:         ui.NewSignal(""),
+		gitConfirmMsg:           ui.NewSignal(""),
+		renameBranchOpen:        ui.NewSignal(false),
+		renameBranchOld:         ui.NewSignal(""),
+		renameBranchNew:         ui.NewSignal(""),
+		gitStatusDismissed:      ui.NewSignal(false),
+		gitSelectedBranch:       ui.NewSignal(""),
+		gitCheckoutFailedRemote: ui.NewSignal(false),
+		gitLocalOpen:            ui.NewSignal(true),
+		gitRemoteOpen:           ui.NewSignal(true),
+		historyAllBranches:      ui.NewSignal(true),
+		gitShowReflog:           ui.NewSignal(false),
+		gitLogFilterRef:         ui.NewSignal(""),
+		gitTagsOpen:             ui.NewSignal(true),
+		gitStashesOpen:          ui.NewSignal(true),
+		gitLogWidth:             ui.NewSignal[float32](340),
+		gitClosedRefDirs:        map[string]bool{},
+		gitRefDirsTick:          ui.NewSignal(0),
 
 		helpOpen:        ui.NewSignal(false),
+		settingsOpen:    ui.NewSignal(false),
+		settingsTab:     ui.NewSignal(0),
+		ghTestState:     ui.NewSignal(""),
+		glTestState:     ui.NewSignal(""),
 		dialogOpen:      ui.NewSignal(false),
 		dialogKindSig:   ui.NewSignal(dialogNone),
 		dialogQuery:     ui.NewSignal(""),
@@ -335,7 +483,6 @@ func newWindow(repo *git.Repo, src source) *window {
 
 		sessions:     map[source]*session{},
 		closedDirs:   map[string]bool{},
-		historyLimit: historyPage,
 		historyTick:  ui.NewSignal(0),
 		historySig:   ui.NewSignalFunc([]git.Commit(nil), nil),
 		commitTimes:  map[string]commitTime{},
@@ -344,9 +491,17 @@ func newWindow(repo *git.Repo, src source) *window {
 		analyses:     map[source]*analysisState{},
 		walkthroughs: map[source]*walkthroughState{},
 	}
+	w.historyLimit.Store(historyPage)
 	if repo != nil {
 		w.gh, _ = findGitHubRemote(repo, github.Repo{})
 		w.gl, _ = findGitLabRemote(repo, gitlab.Repo{})
+		repo.OnCommand = func(git.CmdLogEntry) {
+			w.postWork(func() {
+				if w.repo != nil {
+					w.gitCmdLogSig.Set(w.repo.CommandLog())
+				}
+			})
+		}
 		w.viewed = state.viewed(viewedKey(repo.Root, src))
 		w.branch = repo.Branch()
 		w.branchSig.Set(w.branch)
@@ -359,6 +514,80 @@ func (w *window) settingsSnapshot() Settings {
 		return w.settingsSig.Peek()
 	}
 	return w.settings
+}
+
+func (w *window) switchToWalkthrough() {
+	w.commitOpen.Set(false)
+	w.walkthroughMode.Set(true)
+	w.sidebarShown.Set(true)
+}
+
+func (w *window) toggleWalkthrough() {
+	if w.walkthroughMode.Peek() {
+		w.walkthroughMode.Set(false)
+		return
+	}
+	w.switchToWalkthrough()
+}
+
+func (w *window) switchToFiles() {
+	w.commitOpen.Set(false)
+	w.walkthroughMode.Set(false)
+	w.tab.Set(0)
+	w.sidebarShown.Set(true)
+	if w.repo != nil && w.source.kind != sourceWorkingTree && w.source.kind != sourcePlan {
+		w.setSource(w.launchWorkTree())
+	}
+}
+
+func (w *window) setGitLogFilter(ref string) {
+	w.gitLogFilterRef.Set(ref)
+	w.historyAllBranches.Set(ref == "")
+	w.gitShowReflog.Set(false)
+	w.historyLimit.Store(historyPage)
+	go w.loadHistory()
+}
+
+func (w *window) enterGitWorkspace(sub int) {
+	w.commitOpen.Set(false)
+	w.walkthroughMode.Set(false)
+	w.tab.Set(1)
+	if sub >= 0 {
+		w.gitSubTab.Set(sub)
+	}
+	w.sidebarShown.Set(true)
+	w.refreshGitWorkflow()
+	if w.repo != nil && !w.historyBusy.Load() {
+		go w.loadHistory()
+	}
+	if w.repo != nil && !w.hasDirtyFiles() && w.source.kind == sourceWorkingTree {
+		if commits := w.historySig.Peek(); len(commits) > 0 {
+			w.setSource(source{kind: sourceCommit, ref: commits[0].Hash})
+		}
+	}
+}
+
+func (w *window) switchToGitSubTab(sub int) {
+	w.enterGitWorkspace(sub)
+}
+
+func (w *window) switchToHistory() {
+	w.gitShowReflog.Set(false)
+	w.enterGitWorkspace(0)
+}
+
+func (w *window) switchToPulls() {
+	w.commitOpen.Set(false)
+	w.walkthroughMode.Set(false)
+	w.showPulls()
+}
+
+func (w *window) switchToGit() {
+	w.enterGitWorkspace(-1)
+}
+
+func (w *window) switchToGitBranches() {
+	w.enterGitWorkspace(1)
 }
 
 func (w *window) postUI(fn func()) {
@@ -391,11 +620,14 @@ func (w *window) open() {
 			old := w.settings
 			w.settings = s
 			w.settingsSig.Set(s)
-			if s.ShowWhitespace != old.ShowWhitespace || s.SplitStagedUnstaged != old.SplitStagedUnstaged {
+			if s.ShowWhitespace != old.ShowWhitespace || s.IgnoreWhitespace != old.IgnoreWhitespace || s.SplitStagedUnstaged != old.SplitStagedUnstaged {
 				w.refresh()
 			}
-			if s.Theme != old.Theme {
+			if s.Theme != old.Theme || s.CodeTheme != old.CodeTheme {
 				w.themeTick.Update(func(n int) int { return n + 1 })
+			}
+			if s.Language != old.Language {
+				mygo.RunOnMain(func() { mygo.App.SetMenu(buildMenu()) })
 			}
 			w.refreshAllDiffViews()
 		})
@@ -458,6 +690,8 @@ func (w *window) title() string {
 	case sourceMergeRequest:
 		_, n := w.source.mergeRequest()
 		return fmt.Sprintf("%s · MR !%d", name, n)
+	case sourceStash:
+		return name + " · " + w.source.ref
 	}
 	return name
 }
@@ -554,19 +788,50 @@ func (w *window) applySource(src source) {
 	} else if w.reviewEl.Valid() {
 		w.reviewEl.ScrollTo(0, 0)
 	}
-	go w.load()
+	w.startLoad()
 }
 
 func (w *window) refresh() {
 	w.loading = true
 	w.loadingSig.Set(true)
 	w.dirtyWorktreeSig.Set(false)
-	go w.load()
+	w.startLoad()
+	if w.repo != nil {
+		go w.loadHistory()
+		w.refreshGitWorkflow()
+	}
+}
+
+type loadParams struct {
+	src       source
+	viewed    map[string]string
+	oldPRHead string
+}
+
+func (w *window) snapshotLoadParams() loadParams {
+	var oldPRHead string
+	if w.pr != nil {
+		oldPRHead = w.pr.head
+	}
+	return loadParams{
+		src:       w.source,
+		viewed:    maps.Clone(w.viewed),
+		oldPRHead: oldPRHead,
+	}
+}
+
+func (w *window) startLoad() {
+	p := w.snapshotLoadParams()
+	go w.loadWith(p)
 }
 
 func (w *window) load() {
+	w.loadWith(w.snapshotLoadParams())
+}
+
+func (w *window) loadWith(p loadParams) {
 	gen := int(w.genA.Add(1))
-	src := w.source
+	src := p.src
 	if src.kind == sourcePlan {
 		w.postWork(func() {
 			if int(w.genA.Load()) != gen {
@@ -586,11 +851,9 @@ func (w *window) load() {
 		return
 	}
 
-	opts := git.Options{ShowWhitespace: w.settingsSnapshot().ShowWhitespace}
-	var oldPRHead string
-	if w.pr != nil {
-		oldPRHead = w.pr.head
-	}
+	st := w.settingsSnapshot()
+	opts := git.Options{ShowWhitespace: st.ShowWhitespace, IgnoreWhitespace: st.IgnoreWhitespace}
+	oldPRHead := p.oldPRHead
 	var (
 		diffFiles []*diff.File
 		commit    *git.Commit
@@ -610,7 +873,7 @@ func (w *window) load() {
 			diffFiles, err = w.repo.WorkingTree(opts)
 		}
 		if err == nil {
-			w.sig = w.repo.StatusSignature()
+			w.setSig(w.repo.StatusSignature())
 		}
 	case sourceCommit:
 		var c git.Commit
@@ -643,11 +906,16 @@ func (w *window) load() {
 			oldRev = base
 			newRev = mrStateV.head
 		}
+	case sourceStash:
+		diffFiles, err = w.repo.StashDiff(src.ref, opts)
+		oldRev = src.ref + "^1"
+		newRev = src.ref
 	}
 
 	var states []*fileState
 	if err == nil {
-		states = w.buildFileStates(diffFiles, src, oldRev, newRev)
+		w.setHeadHash(w.repo.HeadHash())
+		states = w.buildFileStatesWithViewed(diffFiles, src, oldRev, newRev, p.viewed)
 	}
 
 	w.postWork(func() {
@@ -720,6 +988,10 @@ func (w *window) load() {
 }
 
 func (w *window) buildFileStates(files []*diff.File, src source, oldRev, newRev string) []*fileState {
+	return w.buildFileStatesWithViewed(files, src, oldRev, newRev, w.viewed)
+}
+
+func (w *window) buildFileStatesWithViewed(files []*diff.File, src source, oldRev, newRev string, viewed map[string]string) []*fileState {
 	contents, _ := w.repo.NewContents()
 	if contents != nil {
 		defer contents.Close()
@@ -744,7 +1016,7 @@ func (w *window) buildFileStates(files []*diff.File, src source, oldRev, newRev 
 	for _, f := range files {
 		fs := &fileState{
 			File:          f,
-			collapsed:     ui.NewSignal(w.initialCollapsed(f)),
+			collapsed:     ui.NewSignal(initialCollapsedWithViewed(f, viewed)),
 			previewMD:     ui.NewSignal(w.settingsSnapshot().MarkdownPreview && !w.settingsSnapshot().MarkdownOpenAsDiff && isMarkdownPath(f.Path)),
 			selectedRange: ui.NewSignalFunc[*editor.DiffLineRange](nil, nil),
 			savedTick:     ui.NewSignal(0),
@@ -796,6 +1068,16 @@ func (w *window) buildFileStates(files []*diff.File, src source, oldRev, newRev 
 				if f.Status != diff.Deleted {
 					newB = readRev(newRev, f.Path)
 				}
+			case sourceStash:
+				if f.Status != diff.Added && f.Status != diff.Untracked {
+					oldB = readRev(oldRev, f.OldPath)
+				}
+				if f.Status != diff.Deleted {
+					newB = readRev(newRev, f.Path)
+					if newB == nil && src.ref != "" {
+						newB = readRev(src.ref+"^3", f.Path)
+					}
+				}
 			case sourceBranch:
 				if f.Status != diff.Added && f.Status != diff.Untracked {
 					oldB = readRev(oldRev, f.OldPath)
@@ -808,6 +1090,9 @@ func (w *window) buildFileStates(files []*diff.File, src source, oldRev, newRev 
 			fs.newText = string(newB)
 			fs.oldLines = splitLines(fs.oldText)
 			fs.newLines = splitLines(fs.newText)
+			if isMarkdownPath(f.Path) && (f.Status == diff.Added || f.Status == diff.Untracked) && len(newB) > 128*1024 {
+				fs.previewMD.Set(false)
+			}
 		} else if isImagePath(f.Path) {
 			if f.Status != diff.Added && f.Status != diff.Untracked {
 				oldB = readRev(oldRevOrHead(src, oldRev), f.OldPath)
@@ -926,6 +1211,16 @@ func (w *window) forceLoadFile(f *fileState) {
 		if f.Status != diff.Deleted {
 			newB = readRev(newRev, f.Path)
 		}
+	case sourceStash:
+		if f.Status != diff.Added && f.Status != diff.Untracked {
+			oldB = readRev(oldRev, f.OldPath)
+		}
+		if f.Status != diff.Deleted {
+			newB = readRev(newRev, f.Path)
+			if newB == nil && src.ref != "" {
+				newB = readRev(src.ref+"^3", f.Path)
+			}
+		}
 	case sourceBranch:
 		if f.Status != diff.Added && f.Status != diff.Untracked {
 			oldB = readRev(oldRev, f.OldPath)
@@ -951,6 +1246,37 @@ func (w *window) forceLoadFile(f *fileState) {
 	}
 	f.collapsed.Set(false)
 	w.filesSig.Set(slices.Clone(w.files))
+}
+
+func initialCollapsedWithViewed(f *diff.File, viewed map[string]string) bool {
+	if f.Directory || f.Generated || f.TooLarge {
+		return true
+	}
+	return viewed != nil && viewed[f.Path] != "" && viewed[f.Path] == f.Fingerprint
+}
+
+func (w *window) getSig() string {
+	w.watchMu.Lock()
+	defer w.watchMu.Unlock()
+	return w.sig
+}
+
+func (w *window) setSig(v string) {
+	w.watchMu.Lock()
+	w.sig = v
+	w.watchMu.Unlock()
+}
+
+func (w *window) getHeadHash() string {
+	w.watchMu.Lock()
+	defer w.watchMu.Unlock()
+	return w.headHash
+}
+
+func (w *window) setHeadHash(v string) {
+	w.watchMu.Lock()
+	w.headHash = v
+	w.watchMu.Unlock()
 }
 
 func (w *window) initialCollapsed(f *diff.File) bool {
@@ -1023,7 +1349,7 @@ func (w *window) saveFile(f *fileState) {
 	}
 	f.newText = text
 	f.newLines = splitLines(text)
-	w.sig = w.repo.StatusSignature()
+	w.setSig(w.repo.StatusSignature())
 	w.dirtyWorktreeSig.Set(false)
 	w.toast("Saved " + f.Path)
 }
@@ -1093,11 +1419,29 @@ func (w *window) startWatch() {
 			case <-w.watchStop:
 				return
 			case <-tick.C:
-				if w.source.kind != sourceWorkingTree && w.source.kind != sourceBranch {
+				kind := w.sourceSig.Peek().kind
+				if kind != sourceWorkingTree && kind != sourceBranch {
 					continue
 				}
 				sig := w.repo.StatusSignature()
-				if sig != "" && sig != w.sig {
+				head := w.repo.HeadHash()
+				if head != "" && head != w.getHeadHash() {
+					w.setHeadHash(head)
+					go w.loadHistory()
+					b := w.repo.Branch()
+					w.postUI(func() {
+						w.branch = b
+						w.branchSig.Set(b)
+						w.clearWalkthroughFor(source{kind: sourceWorkingTree})
+						if !w.hasDirtyFiles() {
+							w.refresh()
+						} else {
+							w.dirtyWorktreeSig.Set(true)
+						}
+					})
+					continue
+				}
+				if sig != "" && sig != w.getSig() {
 					w.postUI(func() {
 						w.dirtyWorktreeSig.Set(true)
 					})
@@ -1111,15 +1455,30 @@ func (w *window) loadHistory() {
 	if w.repo == nil {
 		return
 	}
-	w.historyBusy = true
-	commits, err := w.repo.Log(0, w.historyLimit+1)
+	gen := w.historyGen.Add(1)
+	w.historyBusy.Store(true)
+	limit := int(w.historyLimit.Load())
+	var commits []git.Commit
+	var err error
+	ref := ""
+	if w.gitLogFilterRef != nil {
+		ref = w.gitLogFilterRef.Peek()
+	}
+	if ref == "HEAD" {
+		commits, err = w.repo.Log(0, limit+1)
+	} else {
+		commits, err = w.repo.LogRef(ref, 0, limit+1)
+	}
 	more := false
-	if err == nil && len(commits) > w.historyLimit {
+	if err == nil && len(commits) > limit {
 		more = true
-		commits = commits[:w.historyLimit]
+		commits = commits[:limit]
 	}
 	w.postWork(func() {
-		w.historyBusy = false
+		if w.historyGen.Load() != gen {
+			return
+		}
+		w.historyBusy.Store(false)
 		if err != nil {
 			return
 		}

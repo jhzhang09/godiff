@@ -1,8 +1,11 @@
 package main
 
 import (
+	"context"
 	"strings"
+	"time"
 
+	"github.com/egoist/godiff/internal/agent"
 	"github.com/egoist/godiff/internal/diff"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -67,26 +70,36 @@ func (w *window) commitView() {
 		// Header
 		ui.Row().Style(s.Padding(12, 20), s.Gap(12), s.Align(s.Center),
 			s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.cardBorder)).Children(func() {
-			ui.Text("Commit").Style(s.FontSize(20), s.FontWeight(s.Bold))
+			ui.Text(w.t("commit.title")).Style(s.FontSize(20), s.FontWeight(s.Bold))
 			if w.branch != "" {
 				chip(pal, iconBranch, w.branch, pal.ref)
 			}
 			ui.Box().Style(s.Grow(1))
-			ui.Button("Cancel").OnClick(func() { w.commitOpen.Set(false) })
+			ui.Button(w.t("commit.cancel")).OnClick(func() { w.commitOpen.Set(false) })
 		})
 
 		ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
-			ui.Column().Style(s.MaxWidth(760), s.Width(s.Fill), s.Margin(0, s.AutoMargin), s.Padding(24, 24, 32), s.Gap(12)).Children(func() {
+			ui.Column().Style(s.MaxWidth(760), s.Width(s.Fill), s.Margin(0, s.AutoMargin), s.Padding(24, 24, 32)).Children(func() {
+				ui.Column().Style(
+					s.Width(s.Fill),
+					s.Padding(20, 22),
+					s.Gap(12),
+					s.Radius(14),
+					s.Background(pal.codeBg),
+					s.BorderWidth(1),
+					s.BorderColor(pal.cardBorder),
+					s.Shadow(s.BoxShadow{Y: 4, Blur: 16, Color: s.RGBA(14, 20, 48, 0.06)}),
+				).Children(func() {
 				ui.Show(func() bool { return w.commitDone.Get() != "" }, func() {
 					ui.Row().Style(s.Gap(10), s.Padding(12, 14), s.Radius(10), s.Align(s.Center),
 						s.Background(pal.viewed.Alpha(0.10)), s.BorderWidth(1), s.BorderColor(pal.viewed.Alpha(0.25))).Children(func() {
 						ui.Icon(iconCheckCircle).Style(s.Width(20), s.Height(20), s.TextColor(pal.viewed))
 						ui.Column().Style(s.Gap(2), s.Grow(1)).Children(func() {
-							ui.Text("Committed " + plural(w.committedFiles, "file")).Style(s.FontWeight(s.Bold))
+							ui.Text(w.tf("commit.committed_files", plural(w.committedFiles, "file"))).Style(s.FontWeight(s.Bold))
 							ui.Textf("%s · onto %s", w.commitDone, w.branchSig).
 								Style(s.Font(w.codeFont()), s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 						})
-						ui.PrimaryButton("Done").OnClick(func() {
+						ui.PrimaryButton(w.t("commit.done")).OnClick(func() {
 							w.commitOpen.Set(false)
 							w.refresh()
 						})
@@ -106,11 +119,30 @@ func (w *window) commitView() {
 					w.makeCommit()
 				}
 
-				ui.Text("Subject").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted))
-				ui.TextInput(w.commitSubject).Placeholder("Summarize your changes…").OnSubmit(submit).AutoFocus().Style(s.Width(s.Fill))
+				ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+					ui.Text(w.t("commit.subject_label")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted), s.Grow(1))
+					ui.Button(func() string {
+						if w.commitAIBusy.Get() {
+							return w.t("commit.generating")
+						}
+						return w.t("commit.ai_generate")
+					}).Disabled(func() bool { return w.commitAIBusy.Get() }).OnClick(w.generateCommitMsg)
+				})
+				ui.TextInput(w.commitSubject).Placeholder(func() string { return w.t("commit.subject_placeholder") }).OnSubmit(submit).AutoFocus().Style(s.Width(s.Fill))
 
-				ui.Text("Description").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted))
-				ui.TextInput(w.commitBody).Placeholder("Optional details…").Multiline(true).Style(s.Width(s.Fill), s.MinHeight(96))
+				ui.Text(w.t("commit.desc_label")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted))
+				ui.TextInput(w.commitBody).Placeholder(func() string { return w.t("commit.desc_placeholder") }).Multiline(true).Style(s.Width(s.Fill), s.MinHeight(96))
+
+				ui.Row().Style(s.Align(s.Center), s.Gap(12)).Children(func() {
+					ui.Checkbox(w.commitAmend, w.t("commit.amend")).OnChange(func() {
+						if w.commitAmend.Peek() && strings.TrimSpace(w.commitSubject.Peek()) == "" && w.repo != nil {
+							if cm, err := w.repo.CommitInfo("HEAD"); err == nil {
+								w.commitSubject.Set(cm.Subject)
+								w.commitBody.Set(cm.Body)
+							}
+						}
+					})
+				})
 
 				ui.Dynamic(func() {
 					_ = w.commitTick.Get()
@@ -122,15 +154,15 @@ func (w *window) commitView() {
 						}
 					}
 					ui.Row().Style(s.Align(s.Center), s.PaddingTop(6)).Children(func() {
-						ui.Textf("Files (%d of %d selected)", chosen, len(files)).
+						ui.Text(w.tf("commit.files_selected", chosen, len(files))).
 							Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted), s.Grow(1))
-						ui.Button("Select All").OnClick(func() {
+						ui.Button(w.t("commit.select_all")).OnClick(func() {
 							for _, f := range files {
 								w.commitPaths[f.Path] = true
 							}
 							w.commitTick.Update(func(n int) int { return n + 1 })
 						})
-						ui.Button("Select None").OnClick(func() {
+						ui.Button(w.t("commit.select_none")).OnClick(func() {
 							for _, f := range files {
 								w.commitPaths[f.Path] = false
 							}
@@ -157,21 +189,80 @@ func (w *window) commitView() {
 							})
 						}
 					})
+					ui.Show(func() bool { return w.commitOutput.Get() != "" }, func() {
+						ui.Box().Style(s.Padding(10, 12), s.Radius(8), s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
+							ui.Text(w.commitOutput).Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+						})
+					}, nil)
+
 					ui.Row().Style(s.Justify(s.End), s.Gap(8), s.PaddingTop(8)).Children(func() {
-						ui.Button("Cancel").OnClick(func() { w.commitOpen.Set(false) })
+						ui.Button(w.t("commit.cancel")).OnClick(func() { w.commitOpen.Set(false) })
+						ui.Button(w.t("commit.submit_push")).Disabled(func() bool {
+							return w.commitBusy.Get() || strings.TrimSpace(w.commitSubject.Get()) == "" || (chosen == 0 && !w.commitAmend.Get())
+						}).OnClick(func() {
+							w.commitPush.Set(true)
+							w.makeCommit()
+						})
 						ui.PrimaryButton(func() string {
 							if w.commitBusy.Get() {
-								return "Committing…"
+								return w.t("commit.committing")
 							}
-							return "Commit"
+							return w.t("commit.submit")
 						}).Disabled(func() bool {
-							return w.commitBusy.Get() || strings.TrimSpace(w.commitSubject.Get()) == "" || chosen == 0
-						}).OnClick(submit)
+							return w.commitBusy.Get() || strings.TrimSpace(w.commitSubject.Get()) == "" || (chosen == 0 && !w.commitAmend.Get())
+						}).OnClick(func() {
+							w.commitPush.Set(false)
+							submit()
+						})
 					})
+				})
 				})
 			})
 		})
 	})
+}
+
+func (w *window) generateCommitMsg() {
+	if w.repo == nil || w.commitAIBusy.Peek() {
+		return
+	}
+	a, ok := w.chosenAgent()
+	if !ok {
+		w.commitErr.Set("No AI agent installed (install claude, codex, opencode, pi, or agy)")
+		return
+	}
+	var reqFiles []agent.File
+	for _, f := range w.commitFiles() {
+		if w.commitPaths[f.Path] {
+			reqFiles = append(reqFiles, agent.File{
+				Path:  f.Path,
+				Patch: formatFilePatch(f),
+			})
+		}
+	}
+	if len(reqFiles) == 0 {
+		return
+	}
+	w.commitAIBusy.Set(true)
+	w.commitErr.Set("")
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		msg, err := agent.GenerateCommitMessage(ctx, a, agent.Request{
+			Dir:   w.repo.Root,
+			Model: w.settingsSnapshot().AIModel,
+			Files: reqFiles,
+		}, nil)
+		w.postWork(func() {
+			w.commitAIBusy.Set(false)
+			if err != nil {
+				w.commitErr.Set(err.Error())
+				return
+			}
+			w.commitSubject.Set(msg.Subject)
+			w.commitBody.Set(msg.Body)
+		})
+	}()
 }
 
 func (w *window) makeCommit() {
@@ -184,7 +275,9 @@ func (w *window) makeCommit() {
 			paths = append(paths, f.Path)
 		}
 	}
-	if len(paths) == 0 {
+	amend := w.commitAmend.Peek()
+	pushAfter := w.commitPush.Peek()
+	if len(paths) == 0 && !amend {
 		return
 	}
 	msg := strings.TrimSpace(w.commitSubject.Peek())
@@ -193,10 +286,25 @@ func (w *window) makeCommit() {
 	}
 	w.commitBusy.Set(true)
 	w.commitErr.Set("")
+	w.commitOutput.Set("")
 	go func() {
-		hash, err := w.repo.CommitChanges(msg, paths)
+		var hash, out string
+		var err error
+		if amend {
+			hash, err = w.repo.CommitAmend(msg, paths)
+		} else {
+			hash, err = w.repo.CommitChanges(msg, paths)
+		}
+		if err == nil && pushAfter {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			out, err = w.repo.Push(ctx, false)
+		}
 		w.postUI(func() {
 			w.commitBusy.Set(false)
+			if out != "" {
+				w.commitOutput.Set(out)
+			}
 			if err != nil {
 				w.commitErr.Set(err.Error())
 				return
@@ -205,7 +313,10 @@ func (w *window) makeCommit() {
 			w.commitDone.Set(hash)
 			w.commitSubject.Set("")
 			w.commitBody.Set("")
+			w.commitAmend.Set(false)
+			w.clearWalkthroughFor(source{kind: sourceWorkingTree})
 			w.refresh()
+			w.refreshGitWorkflow()
 			go w.loadHistory()
 		})
 	}()

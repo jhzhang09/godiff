@@ -208,9 +208,9 @@ func (w *window) groupControl(pal *palette) {
 			mode  groupMode
 			label string
 		}{
-			{groupNone, "Flat"},
-			{groupKind, "Kind"},
-			{groupAI, "AI"},
+			{groupNone, w.t("sidebar.group.flat")},
+			{groupKind, w.t("sidebar.group.kind")},
+			{groupAI, w.t("sidebar.group.ai")},
 		}
 		ui.Row().Style(s.Padding(0, 10, 6), s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Row().Style(s.Padding(2), s.Radius(8), s.Background(pal.pill), s.Gap(2), s.Grow(1)).Children(func() {
@@ -255,7 +255,7 @@ func (w *window) groupHeaderCard(gi int, g fileGroup, members []int) {
 		s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
 		ui.Text(g.label).Style(s.FontSize(13), s.FontWeight(s.Bold))
 		if g.critical {
-			ui.Text("Critical").Style(s.FontSize(11), s.FontWeight(s.Semibold), s.Padding(1, 6), s.Radius(5),
+			ui.Text(w.t("diff.critical")).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.Padding(1, 6), s.Radius(5),
 				s.Background(pal.delBg), s.TextColor(pal.delText))
 		}
 		ui.Text(g.summary).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.NoWrap(true))

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -56,5 +57,42 @@ func TestRecent(t *testing.T) {
 	s.clearRecent()
 	if len(s.recent()) != 0 {
 		t.Error("the list was not cleared")
+	}
+}
+
+func TestCodeThemeSpecJSON(t *testing.T) {
+	var single Settings
+	if err := json.Unmarshal([]byte(`{"codeTheme":"catppuccin"}`), &single); err != nil {
+		t.Fatal(err)
+	}
+	if single.CodeTheme.For(false) != "catppuccin" || single.CodeTheme.For(true) != "catppuccin" {
+		t.Fatalf("unexpected single CodeTheme: %+v", single.CodeTheme)
+	}
+
+	var dual Settings
+	if err := json.Unmarshal([]byte(`{"codeTheme":{"light":"github","dark":"tokyo-night"}}`), &dual); err != nil {
+		t.Fatal(err)
+	}
+	if dual.CodeTheme.For(false) != "github" || dual.CodeTheme.For(true) != "tokyo-night" {
+		t.Fatalf("unexpected dual CodeTheme: %+v", dual.CodeTheme)
+	}
+}
+
+func TestSettingsLanguageAndFlags(t *testing.T) {
+	s := defaultSettings()
+	if s.Language != "auto" || !s.SkipNoiseFiles {
+		t.Fatalf("unexpected defaults: %+v", s)
+	}
+	s.Language = "fr"
+	s.normalize()
+	if s.Language != "auto" {
+		t.Fatalf("invalid language not reset to auto: %q", s.Language)
+	}
+	s.Language = "zh-CN"
+	s.IgnoreWhitespace = true
+	s.PullRebase = true
+	s.normalize()
+	if s.Language != "zh-CN" || !s.IgnoreWhitespace || !s.PullRebase {
+		t.Fatalf("valid settings mutated: %+v", s)
 	}
 }

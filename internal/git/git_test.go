@@ -97,6 +97,9 @@ func TestWorkingTreeAndCommit(t *testing.T) {
 	if hash == "" {
 		t.Fatal("no hash")
 	}
+	if hh := r.HeadHash(); len(hh) < 7 {
+		t.Fatalf("HeadHash() = %q", hh)
+	}
 	log, err := r.Log(0, 10)
 	if err != nil || len(log) != 2 || log[0].Subject != "Change a" || log[0].Body != "Details." {
 		t.Fatalf("log %+v %v", log, err)

@@ -83,3 +83,19 @@ func (c *Client) ResolveDiscussion(ctx context.Context, repo Repo, iid int, disc
 	path := fmt.Sprintf("/projects/%s/merge_requests/%d/discussions/%s", repo.escapedPath(), iid, discussionID)
 	return c.do(ctx, http.MethodPut, path, map[string]bool{"resolved": resolved}, nil)
 }
+
+// UpdateNote edits an existing discussion note body.
+func (c *Client) UpdateNote(ctx context.Context, repo Repo, iid int, discussionID string, noteID int64, body string) (*Note, error) {
+	var n Note
+	path := fmt.Sprintf("/projects/%s/merge_requests/%d/discussions/%s/notes/%d", repo.escapedPath(), iid, discussionID, noteID)
+	if err := c.do(ctx, http.MethodPut, path, map[string]string{"body": body}, &n); err != nil {
+		return nil, err
+	}
+	return &n, nil
+}
+
+// DeleteNote deletes a discussion note.
+func (c *Client) DeleteNote(ctx context.Context, repo Repo, iid int, discussionID string, noteID int64) error {
+	path := fmt.Sprintf("/projects/%s/merge_requests/%d/discussions/%s/notes/%d", repo.escapedPath(), iid, discussionID, noteID)
+	return c.do(ctx, http.MethodDelete, path, nil, nil)
+}

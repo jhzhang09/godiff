@@ -14,6 +14,13 @@ type DiffRefs struct {
 	StartSHA string `json:"start_sha"`
 }
 
+// Pipeline is the head pipeline of a GitLab Merge Request.
+type Pipeline struct {
+	ID     int    `json:"id"`
+	Status string `json:"status"`
+	WebURL string `json:"web_url"`
+}
+
 // MergeRequest is a GitLab Merge Request.
 type MergeRequest struct {
 	IID          int        `json:"iid"`
@@ -27,6 +34,7 @@ type MergeRequest struct {
 	TargetBranch string     `json:"target_branch"`
 	SHA          string     `json:"sha"`
 	DiffRefs     DiffRefs   `json:"diff_refs"`
+	HeadPipeline *Pipeline  `json:"head_pipeline"`
 	UserNotes    int        `json:"user_notes_count"`
 	CreatedAt    time.Time  `json:"created_at"`
 	UpdatedAt    time.Time  `json:"updated_at"`

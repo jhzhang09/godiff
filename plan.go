@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -87,11 +86,11 @@ func (w *window) planSurface() {
 					}).Style(s.FontSize(14), s.FontWeight(s.Bold))
 					ui.Text(w.planPath).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
 				})
-				ui.Segmented(w.planMode, "Preview", "Source")
+				ui.Segmented(w.planMode, w.t("plan.preview"), w.t("plan.source"))
 				ui.Show(w.planDirty, func() {
-					ui.PrimaryButton("Save").OnClick(w.savePlanFile)
+					ui.PrimaryButton(w.t("diff.save")).OnClick(w.savePlanFile)
 				}, nil)
-				ui.Button("Comment").OnClick(func() {
+				ui.Button(w.t("plan.comment")).OnClick(func() {
 					w.addComment(filepath.Base(w.planPath.Peek()), sideNew, 1, 1)
 				})
 			})
@@ -121,7 +120,7 @@ func (w *window) planSurface() {
 								Buffer:     w.planBuf,
 								FitContent: true,
 								Font:       editor.Font{Family: w.codeFont(), Size: w.codeSize()},
-								Theme:      editorThemeFor(t),
+								Theme:      editorThemeForSettings(t, w.settingsSnapshot()),
 								OnGutterClick: func(line int) {
 									w.addComment(filepath.Base(abs), sideNew, line+1, line+1)
 								},
@@ -148,7 +147,7 @@ func (w *window) planSurface() {
 					return
 				}
 				ui.Column().Style(s.Gap(8)).Children(func() {
-					ui.Text(fmt.Sprintf("Review Comments (%d)", len(mine))).
+					ui.Text(w.tf("plan.comments_count", len(mine))).
 						Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted))
 					for _, cm := range mine {
 						w.commentCard(cm, nil)

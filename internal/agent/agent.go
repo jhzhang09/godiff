@@ -27,6 +27,7 @@ var All = []Agent{
 	{Name: "codex", Label: "Codex"},
 	{Name: "opencode", Label: "OpenCode"},
 	{Name: "pi", Label: "Pi"},
+	{Name: "agy", Label: "Antigravity"},
 }
 
 // ByName returns the agent of a command.

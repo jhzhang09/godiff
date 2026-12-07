@@ -34,6 +34,8 @@ type analysisState struct {
 	allNotes     bool
 	offered      bool
 	checked      bool
+	skippedCount int
+	rulesPath    string
 }
 
 type aiNote struct {
@@ -186,6 +188,12 @@ func (w *window) runAnalysis() {
 		fps[f.Path] = f.Fingerprint
 	}
 	req := w.agentRequest(files)
+	inc, skipped := agent.FilterFilesForAI(req.Files, w.settingsSnapshot().SkipNoiseFiles)
+	req.Files = inc
+	st.skippedCount = len(skipped)
+	if w.repo != nil {
+		_, st.rulesPath = agent.LoadRepoRules(w.repo.Root)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	st.running = true
 	st.offered = false
@@ -272,6 +280,9 @@ func (w *window) agentRequest(files []*fileState) agent.Request {
 		Dir:      w.repo.Root,
 		Checkout: w.source.kind == sourceWorkingTree || w.source.kind == sourceBranch,
 		Model:    w.settingsSnapshot().AIModel,
+	}
+	if rules, _ := agent.LoadRepoRules(w.repo.Root); rules != "" {
+		req.CustomPrompt = rules
 	}
 	if w.commit != nil {
 		req.Title = w.commit.Subject
@@ -408,7 +419,7 @@ func (w *window) summaryCard() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 			ui.Icon(iconSparkle).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.Accent))
 			ui.Column().Style(s.Grow(1), s.Gap(1)).Children(func() {
-				ui.Text("AI Review").Style(s.FontSize(14), s.FontWeight(s.Bold))
+				ui.Text(w.t("ai.review_title")).Style(s.FontSize(14), s.FontWeight(s.Bold))
 				if st.result != nil && st.result.Agent != "" {
 					meta := st.result.Agent
 					if st.result.Model != "" {
@@ -417,29 +428,35 @@ func (w *window) summaryCard() {
 					if crit := st.result.Critical(); crit > 0 {
 						meta += fmt.Sprintf(" · %d critical", crit)
 					}
+					if st.skippedCount > 0 {
+						meta += fmt.Sprintf(" · skipped %d lock/gen", st.skippedCount)
+					}
+					if st.rulesPath != "" {
+						meta += " · " + st.rulesPath
+					}
 					ui.Text(meta).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 				}
 			})
 			if st.running {
 				ui.Spinner().Style(s.Width(14), s.Height(14))
-				ui.Text(st.progress).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+				ui.Text(fmt.Sprintf("%s · %s", st.agent, st.progress)).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 				ui.Text(formatElapsed(timeNow().Sub(st.started))).Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-				ui.Button("Stop").OnClick(w.stopAnalysis)
+				ui.Button(w.t("wt.stop")).OnClick(w.stopAnalysis)
 			} else {
 				w.agentMenu()
 				w.modelMenu()
 				if st.result == nil {
-					ui.PrimaryButton("Review with AI").OnClick(w.runAnalysis)
+					ui.PrimaryButton(w.t("toolbar.review_ai")).OnClick(w.runAnalysis)
 				} else {
-					ui.Button("Re-run").OnClick(w.runAnalysis)
+					ui.Button(w.t("ai.rerun")).OnClick(w.runAnalysis)
 					if len(w.notes) > 0 {
-						ui.Button(fmt.Sprintf("Next Note (%d)", len(w.notes))).OnClick(func() { w.nextNote(1) })
+						ui.Button(w.tf("ai.next_note", len(w.notes))).OnClick(func() { w.nextNote(1) })
 					}
 					ui.Button(func() string {
 						if st.folded {
-							return "Expand"
+							return w.t("ai.expand")
 						}
-						return "Fold"
+						return w.t("ai.fold")
 					}).OnClick(func() {
 						st.folded = !st.folded
 						w.analysisTick.Update(func(n int) int { return n + 1 })
@@ -460,9 +477,9 @@ func (w *window) summaryCard() {
 		}
 		if changed := w.changedSince(st); changed > 0 && !st.running {
 			ui.Row().Style(s.Padding(6, 10), s.Radius(8), s.Gap(8), s.Align(s.Center), s.Background(pal.pill)).Children(func() {
-				ui.Text(fmt.Sprintf("%s changed since this review.", plural(changed, "file"))).
+				ui.Text(w.tf("ai.changed_since", plural(changed, "file"))).
 					Style(s.FontSize(11), s.TextColor(pal.ref), s.Grow(1))
-				ui.Button("Re-run").OnClick(w.runAnalysis)
+				ui.Button(w.t("ai.rerun")).OnClick(w.runAnalysis)
 			})
 		}
 		if st.result != nil && !st.folded {
@@ -481,7 +498,7 @@ func (w *window) summaryCard() {
 							w.jumpToFileLine(n.path, n.line)
 						}).Children(func() {
 							if n.critical {
-								ui.Text("Critical").Style(s.FontSize(10), s.FontWeight(s.Semibold), s.Padding(1, 5), s.Radius(4),
+								ui.Text(w.t("diff.critical")).Style(s.FontSize(10), s.FontWeight(s.Semibold), s.Padding(1, 5), s.Radius(4),
 									s.Background(pal.delBg), s.TextColor(pal.delText))
 							}
 							ui.Text(fmt.Sprintf("%s:%d", n.path, n.line)).
@@ -523,9 +540,9 @@ func (w *window) aiNoteCard(n *aiNote) {
 		s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(border)).Children(func() {
 		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 			ui.Icon(iconSparkle).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.Accent))
-			ui.Text("AI Note").Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Accent))
+			ui.Text(w.t("ai.note")).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Accent))
 			if n.critical {
-				ui.Text("Critical").Style(s.FontSize(10), s.FontWeight(s.Semibold), s.TextColor(pal.delText))
+				ui.Text(w.t("diff.critical")).Style(s.FontSize(10), s.FontWeight(s.Semibold), s.TextColor(pal.delText))
 			}
 		})
 		markdown.View(n.text, w.markdownOptions())
@@ -610,16 +627,16 @@ func invalidateWindows() {
 func (w *window) agentMenu() {
 	installed, known := installedAgents()
 	chosen := w.settingsSnapshot().AIAgent
-	label := "Automatic"
+	label := w.t("settings.ai_agent.auto")
 	if a, ok := agent.ByName(chosen); ok {
 		label = a.Label
 	} else if len(installed) > 0 {
 		label = installed[0].Label
 	}
 	ui.MenuButton(label, func(m *ui.Menu) {
-		autoLabel := "Automatic"
+		autoLabel := w.t("settings.ai_agent.auto")
 		if len(installed) > 0 {
-			autoLabel = "Automatic (" + installed[0].Label + ")"
+			autoLabel = w.t("settings.ai_agent.auto") + " (" + installed[0].Label + ")"
 		}
 		m.Item(autoLabel).Checked(w.settingsSnapshot().AIAgent == "").OnClick(func() {
 			cfg.Update(func(s *Settings) { s.AIAgent, s.AIModel = "", "" })
@@ -636,7 +653,7 @@ func (w *window) agentMenu() {
 				cfg.Update(func(s *Settings) { s.AIAgent, s.AIModel = ag.Name, "" })
 			})
 		}
-	}).Tooltip("Choose coding agent")
+	}).Tooltip(w.t("ai.choose_agent"))
 }
 
 func (w *window) modelMenu() {
@@ -667,7 +684,7 @@ func (w *window) modelMenu() {
 		}
 		switch {
 		case !list.done:
-			m.Item("Loading models…").Disabled(true)
+			m.Item(w.t("ai.loading_models")).Disabled(true)
 			return
 		case list.err != nil:
 			msg := firstNoteLine(list.err.Error())

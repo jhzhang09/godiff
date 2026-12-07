@@ -30,7 +30,11 @@ const EmptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 // Repo is a git repository's work tree.
 type Repo struct {
-	Root string
+	Root      string
+	OnCommand func(CmdLogEntry)
+
+	cmdMu  sync.Mutex
+	cmdLog []CmdLogEntry
 }
 
 // ErrNotRepository is returned by Open for a directory outside any work
@@ -175,7 +179,9 @@ func (r *Repo) Resolve(rev string) (string, error) {
 // prefixes of the user's configuration, and renames detected.
 func diffArgs(opts Options) []string {
 	args := []string{"-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "-M", "-U3", "--submodule=short"}
-	if !opts.ShowWhitespace {
+	if opts.IgnoreWhitespace {
+		args = append(args, "-w")
+	} else if !opts.ShowWhitespace {
 		args = append(args, "--ignore-space-at-eol", "-w")
 	}
 	return args
@@ -185,6 +191,8 @@ func diffArgs(opts Options) []string {
 type Options struct {
 	// ShowWhitespace keeps changes of whitespace alone.
 	ShowWhitespace bool
+	// IgnoreWhitespace ignores all whitespace changes (-w).
+	IgnoreWhitespace bool
 }
 
 // maxPatch is the size of patch beyond which a file's lines are not shown.
@@ -323,6 +331,16 @@ func (r *Repo) markConflicts(files []*diff.File) {
 
 // StatusSignature returns a value that changes when the work tree's
 // changes do, cheaply, to notice edits made outside the app.
+// HeadHash returns the current HEAD commit hash, or "" on an unborn/error repo.
+func (r *Repo) HeadHash() string {
+	out, err := r.Git("--no-optional-locks", "rev-parse", "HEAD")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// StatusSignature returns a string that changes when the working tree or index changes.
 func (r *Repo) StatusSignature() string {
 	out, err := r.Git("--no-optional-locks", "-c", "core.quotePath=false", "status", "--porcelain=v2", "--branch", "-z", "-uall")
 	if err != nil {
@@ -394,6 +412,31 @@ func (r *Repo) Log(skip, n int) ([]Commit, error) {
 		return nil, nil
 	}
 	out, err := r.Git("log", "--no-color", "--format="+logFormat, "--skip="+strconv.Itoa(skip), "-n", strconv.Itoa(n), "HEAD", "--")
+	if err != nil {
+		return nil, err
+	}
+	return parseLog(out), nil
+}
+
+// LogAll returns n commits across all branches, remotes, and tags in topological order, after skipping skip.
+func (r *Repo) LogAll(skip, n int) ([]Commit, error) {
+	return r.LogRef("", skip, n)
+}
+
+// LogRef returns n commits for ref (or all branches/remotes/tags when ref is "" or "--all")
+// in topological order, excluding noisy stash helper commits.
+func (r *Repo) LogRef(ref string, skip, n int) ([]Commit, error) {
+	if !r.HasHead() {
+		return nil, nil
+	}
+	args := []string{"log", "--no-color", "--topo-order"}
+	if ref == "" || ref == "--all" {
+		args = append(args, "--branches", "--remotes", "--tags")
+	} else {
+		args = append(args, ref)
+	}
+	args = append(args, "--format="+logFormat, "--skip="+strconv.Itoa(skip), "-n", strconv.Itoa(n), "--")
+	out, err := r.Git(args...)
 	if err != nil {
 		return nil, err
 	}
@@ -651,7 +694,9 @@ func (r *Repo) CommitChanges(message string, paths []string) (string, error) {
 		return "", err
 	}
 	msg.Close()
-	if _, err := run(context.Background(), r.Root, pathspecs(), "--literal-pathspecs", "commit", "-F", msg.Name(), "--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
+	out, err := run(context.Background(), r.Root, pathspecs(), "--literal-pathspecs", "commit", "-F", msg.Name(), "--pathspec-from-file=-", "--pathspec-file-nul")
+	r.recordCmd([]string{"commit", "-m", message}, out, err)
+	if err != nil {
 		return "", err
 	}
 	return r.gitString("rev-parse", "--short", "HEAD"), nil

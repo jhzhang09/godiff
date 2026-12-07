@@ -70,3 +70,14 @@ func TestSwitchSourceOnFilesTab(t *testing.T) {
 	}
 	_ = fmt.Sprint
 }
+
+func TestParseSuggestionBlocks(t *testing.T) {
+	body := "Please simplify this:\n```suggestion\nreturn ok\n```\nThanks!"
+	segs := parseSuggestionBlocks(body)
+	if len(segs) != 3 {
+		t.Fatalf("got %d segments: %+v", len(segs), segs)
+	}
+	if segs[0].IsSuggestion || !segs[1].IsSuggestion || segs[1].Text != "return ok" || segs[2].IsSuggestion {
+		t.Fatalf("unexpected segments: %+v", segs)
+	}
+}

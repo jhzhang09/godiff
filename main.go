@@ -36,6 +36,7 @@ Options:
   --pr <number>      review a GitHub pull request
   --mr <number>      review a GitLab merge request
   --plan <file.md>   review a Markdown plan file
+  --agent <name>     use a specific AI agent (claude, codex, opencode, pi, agy)
   -w, --walkthrough  open in AI Walkthrough mode
   --share [out.html] export a standalone HTML diff/walkthrough and exit
   --cwd <dir>        the directory relative paths start from
@@ -46,6 +47,7 @@ type request struct {
 	dir         string
 	src         source
 	walkthrough bool
+	agent       string
 	share       bool
 	shareOut    string
 }
@@ -62,6 +64,14 @@ func parseArgs(args []string, dir string) (request, error) {
 			return req, errHelp
 		case a == "-w" || a == "--walkthrough":
 			req.walkthrough = true
+		case a == "--agent":
+			if i+1 >= len(args) {
+				return req, fmt.Errorf("--agent needs a name")
+			}
+			i++
+			req.agent = strings.TrimSpace(args[i])
+		case strings.HasPrefix(a, "--agent="):
+			req.agent = strings.TrimSpace(strings.TrimPrefix(a, "--agent="))
 		case a == "--share":
 			req.share = true
 			if i+1 < len(args) && strings.HasSuffix(strings.ToLower(args[i+1]), ".html") {
@@ -228,19 +238,20 @@ func noWindows() bool {
 type welcome struct{ err error }
 
 func (v *welcome) view() {
+	st := cfg.Get()
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(14), s.Padding(28)).Children(func() {
 		ui.Icon(iconFileDiff).Style(s.Width(40), s.Height(40), s.TextColor(s.Palette.Accent))
 		ui.Text("Godiff").Style(s.FontSize(22), s.FontWeight(s.Bold))
 		if v.err != nil {
 			ui.Text(v.err.Error()).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 		} else {
-			ui.Text("Open a Git repository to review its changes.").Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
+			ui.Text(tr(st, "welcome.subtitle")).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
 		}
 		ui.Row().Style(s.Gap(8)).Children(func() {
-			ui.PrimaryButton("Open Repository…").OnClick(openFolder)
-			ui.Button("Open Plan…").OnClick(func() {
+			ui.PrimaryButton(tr(st, "welcome.open_repo")).OnClick(openFolder)
+			ui.Button(tr(st, "welcome.open_plan")).OnClick(func() {
 				go func() {
-					paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Title: "Open Markdown Plan"})
+					paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Title: tr(st, "palette.open_plan")})
 					if err != nil || len(paths) == 0 {
 						return
 					}
@@ -282,10 +293,10 @@ func closeWelcome() {
 }
 
 func openWindow(dir string, src source) error {
-	return openWindowWithOpts(dir, src, false)
+	return openWindowWithOpts(dir, src, false, "")
 }
 
-func openWindowWithOpts(dir string, src source, walkthrough bool) error {
+func openWindowWithOpts(dir string, src source, walkthrough bool, agentName string) error {
 	var repo *git.Repo
 	if src.kind != sourcePlan {
 		var err error
@@ -297,6 +308,7 @@ func openWindowWithOpts(dir string, src source, walkthrough bool) error {
 	}
 	mygo.RunOnMain(func() {
 		w := newWindow(repo, src)
+		w.agentOverride = agentName
 		if walkthrough {
 			w.walkthroughMode.Set(true)
 			w.autoWalkthrough = true
@@ -312,7 +324,7 @@ func open(req request, fromUser bool) {
 			return
 		}
 	}
-	if err := openWindowWithOpts(req.dir, req.src, req.walkthrough); err != nil {
+	if err := openWindowWithOpts(req.dir, req.src, req.walkthrough, req.agent); err != nil {
 		showWelcome(err)
 	}
 }

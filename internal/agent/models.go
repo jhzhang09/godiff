@@ -68,6 +68,8 @@ func Models(ctx context.Context, a Agent, dir string) (models []Model, def strin
 			return nil, "", err
 		}
 		return piModels(out), "", nil
+	case "agy":
+		return nil, "", nil
 	}
 	return nil, "", fmt.Errorf("unknown agent %s", a.Name)
 }

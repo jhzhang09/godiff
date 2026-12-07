@@ -170,6 +170,9 @@ type pullState struct {
 	readOnly       string
 	checkedAt      time.Time
 	descOpen       bool
+	checks         *github.ChecksSummary
+	checksOpen     bool
+	commits        []github.PullCommit
 }
 
 type mrState struct {
@@ -251,6 +254,12 @@ func (w *window) fetchPull(src source, opts git.Options) (*pullState, []*diff.Fi
 	}
 	if v, err := client.Viewer(ctx); err == nil {
 		ps.viewer = v.Login
+	}
+	if chk, err := client.Checks(ctx, repo, head); err == nil {
+		ps.checks = chk
+	}
+	if cms, err := client.PullCommits(ctx, repo, n); err == nil {
+		ps.commits = cms
 	}
 	return ps, files, mb, nil
 }

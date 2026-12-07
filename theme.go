@@ -1,11 +1,14 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/egoist/godiff/internal/highlight"
+	"github.com/egoist/godiff/internal/zedtheme"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -41,72 +44,93 @@ type palette struct {
 	selected   s.Color // lines chosen with j and k
 	viewed     s.Color
 	ref        s.Color // commit hashes and generated files
-	muted      s.Color
-	syntax     [highlight.NumClasses]s.Color
+	muted           s.Color
+	sidebarBg       s.Color // frosted-mist sidebar surface
+	rowSelected     s.Color // Roost .glide selection pill
+	surfaceElevated s.Color // active tab pill / elevated card
+	lineSubtle      s.Color // hairline divider
+	violet          s.Color // Roost violet accent
+	inkPrimary      s.Color // high-contrast Roost ink
+	syntax          [highlight.NumClasses]s.Color
 }
 
 var (
 	lightPalette = palette{
-		appBg:      s.Hex("#f7f7f5"),
-		code:       s.Hex("#111111"),
-		lineNumber: s.Hex("#9a9a9a"),
-		codeBg:     s.Hex("#ffffff"),
-		addBg:      s.Hex("#e2f7ea"),
-		addGutter:  s.Hex("#d3f3df"),
-		addWord:    s.RGBA(13, 190, 78, 0.20),
-		addBar:     s.Hex("#0dbe4e"),
-		addText:    s.RGB(31, 122, 68),
-		delBg:      s.Hex("#ffe6e8"),
-		delGutter:  s.Hex("#ffd9dc"),
-		delWord:    s.RGBA(255, 46, 63, 0.17),
-		delBar:     s.Hex("#ff2e3f"),
-		delText:    s.RGB(184, 49, 47),
-		emptySide:  s.Hex("#fafafa"),
-		gapBg:      s.Hex("#f4f4f4"),
-		gapText:    s.Hex("#8a8a8a"),
-		cardBorder: s.RGBA(17, 17, 17, 0.08),
-		headerBg:   s.Hex("#ffffff"),
-		pill:       s.RGBA(17, 17, 17, 0.055),
-		hover:      s.RGBA(17, 17, 17, 0.06),
-		match:      s.RGBA(255, 216, 92, 0.65),
-		matchNow:   s.RGBA(255, 176, 46, 0.96),
-		selected:   s.RGBA(61, 135, 245, 0.13),
-		viewed:     s.RGB(31, 122, 68),
-		ref:        s.Hex("#c56e0e"),
-		muted:      s.RGBA(17, 17, 17, 0.48),
+		appBg:           s.Hex("#f6f6f3"),
+		code:            s.Hex("#101217"),
+		lineNumber:      s.Hex("#a2a8b3"),
+		codeBg:          s.Hex("#ffffff"),
+		addBg:           s.Hex("#e7f6f1"),
+		addGutter:       s.Hex("#d4efe5"),
+		addWord:         s.RGBA(21, 162, 133, 0.20),
+		addBar:          s.Hex("#15a285"),
+		addText:         s.Hex("#117a65"),
+		delBg:           s.Hex("#fdeceb"),
+		delGutter:       s.Hex("#fad9d7"),
+		delWord:         s.RGBA(236, 78, 61, 0.17),
+		delBar:          s.Hex("#ec4e3d"),
+		delText:         s.Hex("#c03428"),
+		emptySide:       s.Hex("#fbfbfa"),
+		gapBg:           s.Hex("#f3f4f6"),
+		gapText:         s.Hex("#69707d"),
+		cardBorder:      s.Hex("#e5e7ec"),
+		headerBg:        s.Hex("#ffffff"),
+		pill:            s.RGBA(16, 18, 23, 0.05),
+		hover:           s.RGBA(16, 18, 23, 0.045),
+		match:           s.RGBA(255, 216, 74, 0.55),
+		matchNow:        s.RGBA(255, 176, 46, 0.92),
+		selected:        s.RGBA(47, 111, 235, 0.12),
+		viewed:          s.Hex("#15a285"),
+		ref:             s.Hex("#d98218"),
+		muted:           s.Hex("#69707d"),
+		sidebarBg:       s.RGBA(243, 245, 250, 0.90),
+		rowSelected:     s.Hex("#eef2f8"),
+		surfaceElevated: s.Hex("#ffffff"),
+		lineSubtle:      s.Hex("#eef0f3"),
+		violet:          s.Hex("#7357f1"),
+		inkPrimary:      s.Hex("#101217"),
 	}
 	darkPalette = palette{
-		appBg:      s.Hex("#141416"),
-		code:       s.Hex("#c8c8c8"),
-		lineNumber: s.Hex("#6c6c6c"),
-		codeBg:     s.Hex("#18181b"),
-		addBg:      s.Hex("#22382a"),
-		addGutter:  s.Hex("#2a4632"),
-		addWord:    s.RGBA(94, 204, 113, 0.22),
-		addBar:     s.Hex("#5ecc71"),
-		addText:    s.RGB(111, 208, 148),
-		delBg:      s.Hex("#40262a"),
-		delGutter:  s.Hex("#52302f"),
-		delWord:    s.RGBA(255, 103, 98, 0.24),
-		delBar:     s.Hex("#ff6762"),
-		delText:    s.RGB(238, 126, 126),
-		emptySide:  s.Hex("#1c1c20"),
-		gapBg:      s.Hex("#202024"),
-		gapText:    s.Hex("#8a8a8a"),
-		cardBorder: s.RGBA(255, 255, 255, 0.08),
-		headerBg:   s.Hex("#1b1b1e"),
-		pill:       s.RGBA(255, 255, 255, 0.07),
-		hover:      s.RGBA(255, 255, 255, 0.08),
-		match:      s.RGBA(255, 216, 92, 0.38),
-		matchNow:   s.RGBA(255, 176, 46, 0.80),
-		selected:   s.RGBA(90, 150, 255, 0.12),
-		viewed:     s.RGB(111, 208, 148),
-		ref:        s.Hex("#eb9a3d"),
-		muted:      s.RGBA(230, 230, 230, 0.48),
+		appBg:           s.Hex("#16171b"),
+		code:            s.Hex("#dcdde3"),
+		lineNumber:      s.Hex("#6f717a"),
+		codeBg:          s.Hex("#1e1f23"),
+		addBg:           s.Hex("#1b312c"),
+		addGutter:       s.Hex("#223e37"),
+		addWord:         s.RGBA(63, 208, 168, 0.22),
+		addBar:          s.Hex("#3fd0a8"),
+		addText:         s.Hex("#4dd8b1"),
+		delBg:           s.Hex("#392326"),
+		delGutter:       s.Hex("#4a2b2f"),
+		delWord:         s.RGBA(255, 111, 97, 0.24),
+		delBar:          s.Hex("#ff6f61"),
+		delText:         s.Hex("#ff8578"),
+		emptySide:       s.Hex("#1a1b1f"),
+		gapBg:           s.Hex("#222328"),
+		gapText:         s.Hex("#9a9ca6"),
+		cardBorder:      s.Hex("#2e3038"),
+		headerBg:        s.Hex("#1e1f23"),
+		pill:            s.RGBA(255, 255, 255, 0.065),
+		hover:           s.RGBA(255, 255, 255, 0.055),
+		match:           s.RGBA(255, 216, 74, 0.35),
+		matchNow:        s.RGBA(255, 176, 46, 0.80),
+		selected:        s.RGBA(88, 147, 255, 0.14),
+		viewed:          s.Hex("#3fd0a8"),
+		ref:             s.Hex("#f5b84a"),
+		muted:           s.Hex("#9a9ca6"),
+		sidebarBg:       s.RGBA(28, 29, 34, 0.92),
+		rowSelected:     s.Hex("#2e3950"),
+		surfaceElevated: s.Hex("#2a2b32"),
+		lineSubtle:      s.Hex("#292a30"),
+		violet:          s.Hex("#a08bff"),
+		inkPrimary:      s.Hex("#ececf0"),
 	}
 	lightEditorTheme *editor.Theme
 	darkEditorTheme  *editor.Theme
 	adaptivePal      palette
+	curatedThemes    map[string]*editor.Theme
+	zedThemeMu       sync.Mutex
+	zedThemeCache    = map[string]*editor.Theme{}
 )
 
 func init() {
@@ -135,9 +159,118 @@ func init() {
 	for k, v := range dark {
 		darkPalette.syntax[k] = s.Hex(v)
 	}
-	lightEditorTheme = buildEditorTheme(ui.LightTheme(), &lightPalette)
-	darkEditorTheme = buildEditorTheme(ui.DarkTheme(), &darkPalette)
+	lightEditorTheme = buildEditorTheme(roostLightTheme(), &lightPalette)
+	darkEditorTheme = buildEditorTheme(roostDarkTheme(), &darkPalette)
 	adaptivePal = buildAdaptivePalette(lightPalette, darkPalette)
+	curatedThemes = buildCuratedEditorThemes()
+}
+
+func roostLightTheme() *ui.Theme {
+	t := ui.LightTheme()
+	t.Background = s.Hex("#f6f6f3")
+	t.Surface = s.Hex("#ffffff")
+	t.SurfaceHover = s.Hex("#f1f3f8")
+	t.SurfacePressed = s.Hex("#e7ebf2")
+	t.Border = s.Hex("#e3e6ec")
+	t.BorderStrong = s.Hex("#cdd2dc")
+	t.Text = s.Hex("#101217")
+	t.TextMuted = s.Hex("#69707d")
+	t.Accent = s.Hex("#2f6feb")
+	t.AccentHover = s.Hex("#245fd1")
+	t.AccentPressed = s.Hex("#1d4fb3")
+	t.AccentText = s.Hex("#ffffff")
+	t.Danger = s.Hex("#dc3545")
+	t.Warning = s.Hex("#d98218")
+	t.Success = s.Hex("#15a285")
+	t.Inverse = s.RGBA(16, 18, 23, 0.94)
+	t.InverseText = s.Hex("#f6f6f3")
+	t.Radius = 8
+	return t
+}
+
+func roostDarkTheme() *ui.Theme {
+	t := ui.DarkTheme()
+	t.Dark = true
+	t.Background = s.Hex("#16171b")
+	t.Surface = s.Hex("#23242a")
+	t.SurfaceHover = s.Hex("#2c2e36")
+	t.SurfacePressed = s.Hex("#353742")
+	t.Border = s.Hex("#34353d")
+	t.BorderStrong = s.Hex("#474954")
+	t.Text = s.Hex("#ececf0")
+	t.TextMuted = s.Hex("#9a9ca6")
+	t.Accent = s.Hex("#5893ff")
+	t.AccentHover = s.Hex("#74a5ff")
+	t.AccentPressed = s.Hex("#3f7ef5")
+	t.AccentText = s.Hex("#ffffff")
+	t.Danger = s.Hex("#ff6f61")
+	t.Warning = s.Hex("#f5b84a")
+	t.Success = s.Hex("#3fd0a8")
+	t.Inverse = s.RGBA(44, 45, 52, 0.97)
+	t.InverseText = s.Hex("#ececf0")
+	t.Radius = 8
+	return t
+}
+
+func buildCuratedEditorThemes() map[string]*editor.Theme {
+	makeSyn := func(base *editor.Theme, bg, txt, ln, added, deleted string, tok map[editor.TokenKind]string) *editor.Theme {
+		et := editor.DefaultTheme(ui.LightTheme())
+		if base == darkEditorTheme {
+			et = editor.DefaultTheme(ui.DarkTheme())
+		}
+		*et = *base
+		for k, hex := range tok {
+			et.Tokens[k] = editor.TokenStyle{Color: s.Hex(hex)}
+		}
+		if bg != "" {
+			et.Background = s.Hex(bg)
+		}
+		if txt != "" {
+			et.Text = s.Hex(txt)
+		}
+		if ln != "" {
+			et.LineNumber = s.Hex(ln)
+		}
+		if added != "" {
+			et.Added = s.Hex(added)
+		}
+		if deleted != "" {
+			et.Deleted = s.Hex(deleted)
+		}
+		return et
+	}
+	return map[string]*editor.Theme{
+		"github:light": makeSyn(lightEditorTheme, "#ffffff", "#24292f", "#8c959f", "#1a7f37", "#cf222e", map[editor.TokenKind]string{
+			editor.TokenComment: "#6e7781", editor.TokenKeyword: "#cf222e", editor.TokenOperator: "#cf222e",
+			editor.TokenType: "#953800", editor.TokenConstant: "#0550ae", editor.TokenFunction: "#8250df",
+			editor.TokenNumber: "#0550ae", editor.TokenString: "#0a3069", editor.TokenTag: "#116329",
+		}),
+		"github:dark": makeSyn(darkEditorTheme, "#0d1117", "#e6edf3", "#6e7681", "#3fb950", "#f85149", map[editor.TokenKind]string{
+			editor.TokenComment: "#8b949e", editor.TokenKeyword: "#ff7b72", editor.TokenOperator: "#ff7b72",
+			editor.TokenType: "#ffa657", editor.TokenConstant: "#79c0ff", editor.TokenFunction: "#d2a8ff",
+			editor.TokenNumber: "#79c0ff", editor.TokenString: "#a5d6ff", editor.TokenTag: "#7ee787",
+		}),
+		"catppuccin:light": makeSyn(lightEditorTheme, "#eff1f5", "#4c4f69", "#8c8fa1", "#40a02b", "#d20f39", map[editor.TokenKind]string{
+			editor.TokenComment: "#9ca0b0", editor.TokenKeyword: "#8839ef", editor.TokenOperator: "#04a5e5",
+			editor.TokenType: "#df8e1d", editor.TokenConstant: "#fe640b", editor.TokenFunction: "#1e66f5",
+			editor.TokenNumber: "#fe640b", editor.TokenString: "#40a02b", editor.TokenTag: "#1e66f5",
+		}),
+		"catppuccin:dark": makeSyn(darkEditorTheme, "#1e1e2e", "#cdd6f4", "#6c7086", "#a6e3a1", "#f38ba8", map[editor.TokenKind]string{
+			editor.TokenComment: "#6c7086", editor.TokenKeyword: "#cba6f7", editor.TokenOperator: "#89dceb",
+			editor.TokenType: "#f9e2af", editor.TokenConstant: "#fab387", editor.TokenFunction: "#89b4fa",
+			editor.TokenNumber: "#fab387", editor.TokenString: "#a6e3a1", editor.TokenTag: "#89b4fa",
+		}),
+		"tokyo-night:light": makeSyn(lightEditorTheme, "#e1e2e7", "#3760bf", "#848cb5", "#587539", "#f52a65", map[editor.TokenKind]string{
+			editor.TokenComment: "#848cb5", editor.TokenKeyword: "#9854f1", editor.TokenOperator: "#006a83",
+			editor.TokenType: "#8c6c3e", editor.TokenConstant: "#b15c00", editor.TokenFunction: "#2e7de9",
+			editor.TokenNumber: "#b15c00", editor.TokenString: "#587539", editor.TokenTag: "#f52a65",
+		}),
+		"tokyo-night:dark": makeSyn(darkEditorTheme, "#24283b", "#c0caf5", "#565f89", "#9ece6a", "#f7768e", map[editor.TokenKind]string{
+			editor.TokenComment: "#565f89", editor.TokenKeyword: "#bb9af7", editor.TokenOperator: "#89ddff",
+			editor.TokenType: "#2ac3de", editor.TokenConstant: "#ff9e64", editor.TokenFunction: "#7aa2f7",
+			editor.TokenNumber: "#ff9e64", editor.TokenString: "#9ece6a", editor.TokenTag: "#f7768e",
+		}),
+	}
 }
 
 func buildAdaptivePalette(l, d palette) palette {
@@ -167,9 +300,15 @@ func buildAdaptivePalette(l, d palette) palette {
 		match:      ld(l.match, d.match),
 		matchNow:   ld(l.matchNow, d.matchNow),
 		selected:   ld(l.selected, d.selected),
-		viewed:     ld(l.viewed, d.viewed),
-		ref:        ld(l.ref, d.ref),
-		muted:      ld(l.muted, d.muted),
+		viewed:          ld(l.viewed, d.viewed),
+		ref:             ld(l.ref, d.ref),
+		muted:           ld(l.muted, d.muted),
+		sidebarBg:       ld(l.sidebarBg, d.sidebarBg),
+		rowSelected:     ld(l.rowSelected, d.rowSelected),
+		surfaceElevated: ld(l.surfaceElevated, d.surfaceElevated),
+		lineSubtle:      ld(l.lineSubtle, d.lineSubtle),
+		violet:          ld(l.violet, d.violet),
+		inkPrimary:      ld(l.inkPrimary, d.inkPrimary),
 	}
 	for i := range p.syntax {
 		p.syntax[i] = ld(l.syntax[i], d.syntax[i])
@@ -216,10 +355,91 @@ func paintPaletteFor(t *ui.Theme) *palette {
 }
 
 func editorThemeFor(t *ui.Theme) *editor.Theme {
-	if t.Dark {
+	if t != nil && t.Dark {
 		return darkEditorTheme
 	}
 	return lightEditorTheme
+}
+
+func editorThemeForSettings(t *ui.Theme, st Settings) *editor.Theme {
+	dark := t != nil && t.Dark
+	spec := strings.TrimSpace(st.CodeTheme.For(dark))
+	if spec == "" || strings.EqualFold(spec, "default") {
+		return editorThemeFor(t)
+	}
+	mode := "light"
+	if dark {
+		mode = "dark"
+	}
+	if ct, ok := curatedThemes[strings.ToLower(spec)+":"+mode]; ok {
+		return ct
+	}
+	p := spec
+	if strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			p = filepath.Join(home, p[2:])
+		}
+	} else if !filepath.IsAbs(p) {
+		p = filepath.Join(configDir(), p)
+	}
+	cacheKey := p + "\x00" + mode
+	zedThemeMu.Lock()
+	if cached, ok := zedThemeCache[cacheKey]; ok {
+		zedThemeMu.Unlock()
+		return cached
+	}
+	zedThemeMu.Unlock()
+
+	zt, err := zedtheme.LoadFile(p, mode)
+	if err != nil {
+		return editorThemeFor(t)
+	}
+	base := lightEditorTheme
+	if dark {
+		base = darkEditorTheme
+	}
+	et := editor.DefaultTheme(t)
+	*et = *base
+	setTok := func(kind editor.TokenKind, keys ...string) {
+		for _, k := range keys {
+			if hex := zt.Syntax[k]; hex != "" {
+				et.Tokens[kind] = editor.TokenStyle{Color: s.Hex(hex)}
+				return
+			}
+		}
+	}
+	setTok(editor.TokenComment, "comment", "comment.doc")
+	setTok(editor.TokenKeyword, "keyword")
+	setTok(editor.TokenOperator, "operator", "keyword")
+	setTok(editor.TokenType, "type", "constructor")
+	setTok(editor.TokenConstant, "constant", "boolean")
+	setTok(editor.TokenFunction, "function", "function.method")
+	setTok(editor.TokenNumber, "number")
+	setTok(editor.TokenString, "string")
+	setTok(editor.TokenEscape, "string.escape")
+	setTok(editor.TokenRegexp, "string.regex")
+	setTok(editor.TokenTag, "tag")
+	setTok(editor.TokenAttribute, "attribute")
+	setTok(editor.TokenProperty, "property")
+	if zt.Background != "" {
+		et.Background = s.Hex(zt.Background)
+	}
+	if zt.Text != "" {
+		et.Text = s.Hex(zt.Text)
+	}
+	if zt.LineNumber != "" {
+		et.LineNumber = s.Hex(zt.LineNumber)
+	}
+	if zt.Added != "" {
+		et.Added = s.Hex(zt.Added)
+	}
+	if zt.Deleted != "" {
+		et.Deleted = s.Hex(zt.Deleted)
+	}
+	zedThemeMu.Lock()
+	zedThemeCache[cacheKey] = et
+	zedThemeMu.Unlock()
+	return et
 }
 
 // dynamicPalette returns a light/dark color pair via style.LightDark.

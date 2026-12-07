@@ -1,9 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"image"
+	"image/color"
 	"image/png"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,6 +18,7 @@ import (
 	"github.com/egoist/godiff/internal/agent"
 	"github.com/egoist/godiff/internal/diff"
 	"github.com/egoist/godiff/internal/git"
+	"github.com/egoist/godiff/internal/github"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
@@ -480,5 +486,673 @@ func TestFileNotesForceLoadAndWorkingTreeButton(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("← Working Tree") {
 		t.Fatalf("expected ← Working Tree button when viewing commit: %q", tt.Texts())
+	}
+}
+
+func TestCleanWorktreeWalkthroughAndQuickActions(t *testing.T) {
+	dir := testRepo(t)
+	if out, err := exec.Command("git", "-C", dir, "add", "-A").CombinedOutput(); err != nil {
+		t.Fatalf("git add -A: %v: %s", err, out)
+	}
+	if out, err := exec.Command("git", "-C", dir, "commit", "-m", "Commit all").CombinedOutput(); err != nil {
+		t.Fatalf("git commit: %v: %s", err, out)
+	}
+
+	w, tt := newTestWindow(t, dir)
+	w.loadHistory()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && len(w.historySig.Get()) == 0 {
+		tt.Frame()
+		time.Sleep(10 * time.Millisecond)
+	}
+	w.walkthroughMode.Set(true)
+	st := w.walkthroughFor(w.source)
+	st.result = &agent.Walkthrough{
+		Title: "Stale",
+		Steps: []agent.WalkthroughStep{{ID: "s1", Title: "Should be hidden", Files: []string{"main.go"}}},
+	}
+	w.walkthroughTick.Update(func(n int) int { return n + 1 })
+	tt.Frame()
+
+	if tt.HasText("Should be hidden") {
+		t.Fatalf("stale walkthrough step shown on clean worktree: %q", tt.Texts())
+	}
+	if !tt.HasText("Review Latest Commit") {
+		t.Fatalf("expected Review Latest Commit quick action on clean worktree: %q", tt.Texts())
+	}
+}
+
+func TestCuratedThemesAndImageDiffAndAgentFlag(t *testing.T) {
+	// Curated themes
+	stDefault := defaultSettings()
+	stCat := defaultSettings()
+	stCat.CodeTheme = CodeThemeSpec{Single: "catppuccin"}
+	tDef := editorThemeForSettings(ui.DarkTheme(), stDefault)
+	tCat := editorThemeForSettings(ui.DarkTheme(), stCat)
+	if tDef.Background == tCat.Background {
+		t.Fatalf("expected curated catppuccin theme to differ from default")
+	}
+
+	// --agent CLI flag
+	req, err := parseArgs([]string{"--agent", "agy", "-w"}, t.TempDir())
+	if err != nil || req.agent != "agy" || !req.walkthrough {
+		t.Fatalf("unexpected parseArgs result: %+v err=%v", req, err)
+	}
+
+	// Image diff modes (2-Up, Swipe, Onion Skin)
+	mkPNG := func(col color.RGBA) []byte {
+		img := image.NewRGBA(image.Rect(0, 0, 20, 20))
+		for y := range 20 {
+			for x := range 20 {
+				img.Set(x, y, col)
+			}
+		}
+		var buf bytes.Buffer
+		_ = png.Encode(&buf, img)
+		return buf.Bytes()
+	}
+	b1, err := ui.DecodeBitmap(mkPNG(color.RGBA{R: 220, A: 255}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b2, err := ui.DecodeBitmap(mkPNG(color.RGBA{G: 200, A: 255}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := &fileState{
+		File:     &diff.File{Path: "logo.png", Binary: true},
+		oldImage: b1,
+		newImage: b2,
+		oldSize:  120,
+		newSize:  180,
+	}
+	w := newWindow(nil, source{kind: sourceWorkingTree})
+	tt := ui.NewTester(func() {
+		w.imageDiffView(fs, paletteFor(ui.Current().Theme()))
+	}, 700, 480)
+	tt.Frame()
+	if !tt.HasText("2-Up") || !tt.HasText("Swipe") || !tt.HasText("Onion Skin") {
+		t.Fatalf("missing image diff modes: %q", tt.Texts())
+	}
+	if err := tt.Click("Swipe"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("Onion Skin"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+}
+
+func TestSettingsUIAndI18nSwitching(t *testing.T) {
+	dir := testRepo(t)
+	w, tt := newTestWindow(t, dir)
+	st := w.settingsSig.Peek()
+	st.Language = "en"
+	w.settings = st
+	w.settingsSig.Set(st)
+	w.openSettings()
+	tt.Frame()
+
+	if !tt.HasText("Settings") || !tt.HasText("Appearance") || !tt.HasText("Syntax Preview") {
+		t.Fatalf("expected English settings UI, got: %q", tt.Texts())
+	}
+
+	st.Language = "zh-CN"
+	w.settings = st
+	w.settingsSig.Set(st)
+	tt.Frame()
+
+	if !tt.HasText("设置") || !tt.HasText("外观与语言") || !tt.HasText("语法配色预览") {
+		t.Fatalf("expected Chinese settings UI after switch, got: %q", tt.Texts())
+	}
+}
+
+func TestGitWorkflowTabAndDialogs(t *testing.T) {
+	dir := testRepo(t)
+	w, tt := newTestWindow(t, dir)
+	w.refreshGitWorkflow()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && len(w.gitBranchesSig.Get()) == 0 {
+		tt.Frame()
+		time.Sleep(10 * time.Millisecond)
+	}
+	w.switchToGit()
+	tt.Frame()
+	texts := strings.Join(tt.Texts(), "\n")
+	for _, want := range []string{"All", "LOCAL", "TAGS", "STASHES", "Reflog"} {
+		if !strings.Contains(texts, want) {
+			t.Fatalf("expected IDEA 3-column Git workspace to contain %q, got: %q", want, texts)
+		}
+	}
+	w.setGitLogFilter("main")
+	tt.Frame()
+	if w.gitLogFilterRef.Peek() != "main" || !tt.HasText("Show All") {
+		t.Fatalf("expected branch filter 'main' with Show All reset button, got: %q", tt.Texts())
+	}
+	w.setGitLogFilter("")
+	w.gitShowReflog.Set(true)
+	tt.Frame()
+	if !tt.HasText("← Commits") {
+		t.Fatalf("expected inline Reflog view inside Git -> Commits")
+	}
+	w.gitShowReflog.Set(false)
+	w.branchPopOpen.Set(true)
+	tt.Frame()
+	if !tt.HasText("Fetch") || !tt.HasText("Open Git Panel") {
+		t.Fatalf("expected Branch & Sync dialog actions, got: %q", tt.Texts())
+	}
+}
+
+func TestGlobalSearchAndRepoSwitcher(t *testing.T) {
+	dir := testRepo(t)
+	w, tt := newTestWindow(t, dir)
+	w.globalSearchQuery.Set("greet")
+	w.globalSearchOpen.Set(true)
+	tt.Frame()
+	if !tt.HasText("main.go") {
+		t.Fatalf("expected global search match in main.go, got: %q", tt.Texts())
+	}
+	w.globalSearchOpen.Set(false)
+	w.repoSwitcherOpen.Set(true)
+	tt.Frame()
+	if !tt.HasText("Switch Repository") {
+		t.Fatalf("expected Switch Repository dialog, got: %q", tt.Texts())
+	}
+}
+
+func TestPullHeaderChecksAndCommits(t *testing.T) {
+	dir := testRepo(t)
+	w, _ := newTestWindow(t, dir)
+	mergeable := true
+	w.pr = &pullState{
+		number: 7,
+		meta: &github.PullRequest{
+			Number:    7,
+			Title:     "Add checks UI",
+			State:     "open",
+			Mergeable: &mergeable,
+		},
+		checks: &github.ChecksSummary{
+			State:  "success",
+			Total:  2,
+			Passed: 2,
+		},
+	}
+	tt := ui.NewTester(func() {
+		w.pullHeaderCard()
+	}, 760, 320)
+	tt.Frame()
+	if !tt.HasText("Mergeable") || !tt.HasText("CI Checks: 2/2 passed") || !tt.HasText("Merge PR…") {
+		t.Fatalf("expected PR checks and merge UI, got: %q", tt.Texts())
+	}
+}
+
+func TestAskAIDialog(t *testing.T) {
+	dir := testRepo(t)
+	w, tt := newTestWindow(t, dir)
+	if len(w.files) == 0 {
+		t.Fatal("expected files")
+	}
+	w.openAskAI(w.files[0])
+	tt.Frame()
+	if !tt.HasText("Explain this change") || !tt.HasText("Find edge cases or bugs") {
+		t.Fatalf("expected Ask AI presets, got: %q", tt.Texts())
+	}
+}
+
+func TestStashDiffPreviewPopulatesFileText(t *testing.T) {
+	dir := testRepo(t)
+	w, tt := newTestWindow(t, dir)
+	if err := w.repo.StashSave("audit stash", true); err != nil {
+		t.Fatal(err)
+	}
+	w.setSource(source{kind: sourceStash, ref: "stash@{0}"})
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if len(w.files) > 0 && !w.loadingSig.Peek() {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if len(w.files) == 0 {
+		t.Fatal("expected stash diff files, got 0")
+	}
+	foundContent := false
+	for _, f := range w.files {
+		if f.oldText != "" || f.newText != "" {
+			foundContent = true
+			break
+		}
+	}
+	if !foundContent {
+		t.Fatalf("stash diff file oldText/newText all empty (blank screen bug)")
+	}
+}
+
+func TestFormatFilePatchNoControlBytes(t *testing.T) {
+	f := &fileState{
+		File: &diff.File{
+			Path: "a.go",
+			Hunks: []diff.Hunk{
+				{
+					OldStart: 1, OldLines: 2, NewStart: 1, NewLines: 2,
+					Lines: []diff.Line{
+						{Kind: diff.Context, Text: "package a"},
+						{Kind: diff.Del, Text: "old()"},
+						{Kind: diff.Add, Text: "new()"},
+					},
+				},
+			},
+		},
+	}
+	patch := formatFilePatch(f)
+	if strings.ContainsAny(patch, "\x00\x01\x02") {
+		t.Fatalf("formatFilePatch emitted raw control bytes: %q", patch)
+	}
+	if !strings.Contains(patch, " package a\n") || !strings.Contains(patch, "-old()\n") || !strings.Contains(patch, "+new()\n") {
+		t.Fatalf("unexpected patch output: %q", patch)
+	}
+}
+
+func TestBranchTreeGrouping(t *testing.T) {
+	branches := []git.BranchInfo{
+		{Name: "feat/ui", Hash: "1111111"},
+		{Name: "feat/auth", Hash: "2222222"},
+		{Name: "main", Hash: "3333333", Current: true},
+	}
+	localTree := buildBranchTree(branches, "local")
+	if localTree.count != 3 {
+		t.Fatalf("expected 3 local branches, got %d", localTree.count)
+	}
+	if len(localTree.branches) != 1 || localTree.branches[0].display != "main" {
+		t.Fatalf("expected root leaf 'main', got %+v", localTree.branches)
+	}
+	if len(localTree.dirs) != 1 || localTree.dirs[0].name != "feat" || localTree.dirs[0].count != 2 {
+		t.Fatalf("expected 'feat' folder with 2 leaves, got %+v", localTree.dirs)
+	}
+
+	remotes := []git.BranchInfo{
+		{Name: "upstream/main", Remote: true},
+		{Name: "origin/main", Remote: true},
+		{Name: "origin/feat/ui", Remote: true},
+		{Name: "upstream/release/v1", Remote: true},
+	}
+	remoteTree := buildBranchTree(remotes, "remote")
+	if remoteTree.count != 4 || len(remoteTree.dirs) != 2 {
+		t.Fatalf("expected 2 remotes with 4 branches, got %+v", remoteTree)
+	}
+	if remoteTree.dirs[0].name != "origin" || remoteTree.dirs[1].name != "upstream" {
+		t.Fatalf("expected origin pinned before upstream, got %q, %q", remoteTree.dirs[0].name, remoteTree.dirs[1].name)
+	}
+	if remoteTree.dirs[0].dirs[0].name != "feat" || remoteTree.dirs[1].dirs[0].name != "release" {
+		t.Fatalf("expected nested remote folders feat and release")
+	}
+}
+
+func TestRenderAllViewsAudit(t *testing.T) {
+	if os.Getenv("GODIFF_RENDER_PREVIEW") == "" {
+		t.Skip("set GODIFF_RENDER_PREVIEW=1 to render audit screenshots")
+	}
+	outDir := "/Users/zhangjinhu/.gemini/antigravity/brain/707a547a-a65c-493e-b4c7-43a2a024a7dd/scratch"
+	_ = os.MkdirAll(outDir, 0o755)
+	save := func(name string, view func(), width, height int) {
+		t.Helper()
+		img := ui.Render(view, width, height, 2)
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, img); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(outDir, name), buf.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	dir := testRepo(t)
+	repo := mustOpenRepo(t, dir)
+	if err := repo.CreateBranch("feat/ui", "", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "feat.go"), []byte("package main\nfunc feat() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.CommitChanges("Add feat.go", []string{"feat.go"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.CreateTag("v0.2.0", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.CheckoutBranch("main", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.CreateBranch("feat/auth", "HEAD", false); err != nil {
+		t.Fatal(err)
+	}
+	headHash := repo.HeadHash()
+	_, _ = repo.Git("update-ref", "refs/remotes/origin/main", headHash)
+	_, _ = repo.Git("update-ref", "refs/remotes/origin/feat/ui", "feat/ui")
+	_, _ = repo.Git("update-ref", "refs/remotes/upstream/main", headHash)
+	_, _ = repo.Git("update-ref", "refs/remotes/upstream/release/v1", "feat/ui")
+	// Create a stash on a temporary change, then re-apply/keep stash for preview
+	if err := repo.StashSave("wip: greeting polish", true); err != nil {
+		t.Fatal(err)
+	}
+	_ = repo.StashApply("stash@{0}")
+
+	w, tt := newTestWindow(t, dir)
+	w.historyAllBranches.Set(true)
+	w.refreshGitWorkflow()
+	w.loadHistory()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && (len(w.gitBranchesSig.Get()) < 2 || len(w.historySig.Get()) < 2 || len(w.gitStashesSig.Get()) == 0) {
+		tt.Frame()
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// 1. Settings dialog in Chinese
+	st := w.settingsSig.Peek()
+	st.Language = "zh-CN"
+	w.settings = st
+	w.settingsSig.Set(st)
+	w.settingsOpen.Set(true)
+	save("audit-settings-zh.png", w.view, 1280, 820)
+	w.settingsOpen.Set(false)
+
+	// 1b. Changes, IDEA 3-column Git & Commit views in Chinese
+	w.switchToFiles()
+	save("audit-changes-zh.png", w.view, 1280, 820)
+	w.switchToGit()
+	if commits := w.historySig.Peek(); len(commits) > 0 {
+		w.setSource(source{kind: sourceCommit, ref: commits[0].Hash})
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if !w.loadingSig.Peek() && w.commitSig.Peek() != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	save("audit-git-idea-zh.png", w.view, 1280, 820)
+	w.setGitLogFilter("feat/ui")
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && w.historyBusy.Load() {
+		tt.Frame()
+		time.Sleep(10 * time.Millisecond)
+	}
+	tt.Frame()
+	save("audit-git-filter-zh.png", w.view, 1280, 820)
+	w.setGitLogFilter("")
+	w.switchToFiles()
+	w.commitOpen.Set(true)
+	w.reconcileCommitPaths()
+	save("audit-commit-zh.png", w.view, 1280, 820)
+	w.commitOpen.Set(false)
+
+	// Switch back to English for remaining screenshots
+	st.Language = "en"
+	w.settings = st
+	w.settingsSig.Set(st)
+
+	// 2. Changes Tree view (Roost Day)
+	w.switchToFiles()
+	save("audit-changes-tree.png", w.view, 1280, 820)
+
+	// 2a. IDEA 3-column Git workspace (English)
+	w.switchToGit()
+	if commits := w.historySig.Peek(); len(commits) > 0 {
+		w.setSource(source{kind: sourceCommit, ref: commits[0].Hash})
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if !w.loadingSig.Peek() && w.commitSig.Peek() != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	save("audit-git-idea-en.png", w.view, 1280, 820)
+
+	// 2b. Git Stash Banner + Stash Diff
+	w.setSource(source{kind: sourceStash, ref: "stash@{0}"})
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if len(w.files) > 0 && !w.loadingSig.Peek() {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	save("audit-git-stash-diff.png", w.view, 1280, 820)
+	w.setSource(source{kind: sourceWorkingTree})
+
+	// 3. Git -> Commits Multi-Branch Graph
+	w.switchToHistory()
+	save("audit-history-graph.png", w.view, 1280, 820)
+
+	// 4. Branch & Sync dialog
+	w.tab.Set(0)
+	w.branchPopOpen.Set(true)
+	save("audit-branch-sync.png", w.view, 1280, 820)
+	w.branchPopOpen.Set(false)
+
+	// 5. Commit view
+	w.commitOpen.Set(true)
+	w.reconcileCommitPaths()
+	save("audit-commit.png", w.view, 1280, 820)
+	w.commitOpen.Set(false)
+
+	// 6. Global Search dialog
+	w.globalSearchQuery.Set("greet")
+	w.globalSearchOpen.Set(true)
+	save("audit-global-search.png", w.view, 1280, 820)
+	w.globalSearchOpen.Set(false)
+
+	// 7. Walkthrough Empty State (Chinese)
+	st.Language = "zh-CN"
+	w.settings = st
+	w.settingsSig.Set(st)
+	w.clearWalkthroughFor(w.source)
+	w.walkthroughMode.Set(true)
+	save("audit-walkthrough-empty-zh.png", w.view, 1280, 820)
+
+	// 8. Walkthrough Active State (Chinese)
+	wtSt := w.walkthroughFor(w.source)
+	wtSt.result = &agent.Walkthrough{
+		Title: "优化问候逻辑与边界处理",
+		Focus: "更新 greet() 返回值并新增 src/new.go 辅助函数",
+		Steps: []agent.WalkthroughStep{
+			{
+				ID:        "s1",
+				Section:   "核心逻辑",
+				Title:     "更新 greet 输出格式",
+				Critical:  true,
+				Narrative: "将 `greet` 的问候语由 `Hello` 调整为 `Hi` 并补充感叹号，提升交互语气。",
+				Files:     []string{"main.go"},
+				Highlights: []agent.WalkthroughHighlight{
+					{Path: "main.go", Side: "additions", StartLine: 6, EndLine: 6, Note: "核心输出变更"},
+				},
+			},
+			{
+				ID:        "s2",
+				Section:   "扩展模块",
+				Title:     "新增 src.New 入口",
+				Narrative: "在 `src/new.go` 中补充新的模块初始化函数。",
+				Files:     []string{"src/new.go"},
+			},
+		},
+	}
+	wtSt.step = 0
+	w.walkthroughTick.Update(func(n int) int { return n + 1 })
+	save("audit-walkthrough-active-zh.png", w.view, 1280, 820)
+}
+
+func TestWalkthroughRejectsLegacyAndStaleHeadCache(t *testing.T) {
+	dir := testRepo(t)
+	w, _ := newTestWindow(t, dir)
+	p := walkthroughPath(w.repo.Root, w.source)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Legacy raw Walkthrough JSON without HeadHash/Fingerprints must be rejected on working tree.
+	legacy, _ := json.Marshal(agent.Walkthrough{
+		Title: "Old Legacy Walkthrough",
+		Steps: []agent.WalkthroughStep{{ID: "old", Title: "Stale step", Files: []string{"main.go"}}},
+	})
+	if err := os.WriteFile(p, legacy, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st := w.walkthroughFor(w.source)
+	st.checked = false
+	st.result = nil
+	w.loadSavedWalkthrough(w.source)
+	if st.result != nil {
+		t.Fatalf("expected legacy walkthrough cache to be rejected, got %+v", st.result)
+	}
+
+	// 2. SavedWalkthrough with an old HeadHash must be rejected even if file paths match.
+	fps := map[string]string{}
+	for _, f := range w.files {
+		if !f.Directory {
+			fps[f.Path] = f.Fingerprint
+		}
+	}
+	stale, _ := json.Marshal(savedWalkthrough{
+		HeadHash:     "0000000000000000000000000000000000000000",
+		Fingerprints: fps,
+		Walkthrough: &agent.Walkthrough{
+			Title: "Old Commit Walkthrough",
+			Steps: []agent.WalkthroughStep{{ID: "old2", Title: "Stale head step", Files: []string{"main.go"}}},
+		},
+	})
+	if err := os.WriteFile(p, stale, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st.checked = false
+	st.result = nil
+	w.loadSavedWalkthrough(w.source)
+	if st.result != nil {
+		t.Fatalf("expected stale HeadHash walkthrough to be rejected, got %+v", st.result)
+	}
+}
+
+func TestNavigationAndShortcutsConsistency(t *testing.T) {
+	dir := testRepo(t)
+	w, tt := newTestWindow(t, dir)
+
+	// Starting from Walkthrough + Commit open, switching to any tab must reset both.
+	w.switchToWalkthrough()
+	w.commitOpen.Set(true)
+	w.setSource(source{kind: sourceCommit, ref: "HEAD"})
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && w.loadingSig.Peek() {
+		tt.Frame()
+		time.Sleep(10 * time.Millisecond)
+	}
+	w.switchToFiles()
+	if w.walkthroughMode.Peek() || w.commitOpen.Peek() || w.tab.Peek() != 0 || !w.sidebarShown.Peek() || w.source.kind != sourceWorkingTree {
+		t.Fatalf("switchToFiles did not reset modes cleanly: wt=%v commit=%v tab=%d sb=%v src=%v",
+			w.walkthroughMode.Peek(), w.commitOpen.Peek(), w.tab.Peek(), w.sidebarShown.Peek(), w.source.kind)
+	}
+
+	w.switchToWalkthrough()
+	w.commitOpen.Set(true)
+	w.switchToHistory()
+	if w.walkthroughMode.Peek() || w.commitOpen.Peek() || w.tab.Peek() != 1 || w.gitSubTab.Peek() != 0 || !w.sidebarShown.Peek() {
+		t.Fatalf("switchToHistory did not open Git -> Commits cleanly")
+	}
+
+	w.switchToWalkthrough()
+	w.commitOpen.Set(true)
+	w.switchToGitBranches()
+	if w.walkthroughMode.Peek() || w.commitOpen.Peek() || w.tab.Peek() != 1 || w.gitSubTab.Peek() != 1 || !w.sidebarShown.Peek() {
+		t.Fatalf("switchToGitBranches did not open Git -> Branches cleanly")
+	}
+
+	w.switchToWalkthrough()
+	w.commitOpen.Set(true)
+	w.switchToPulls()
+	if w.walkthroughMode.Peek() || w.commitOpen.Peek() || w.tab.Peek() != 2 || !w.sidebarShown.Peek() {
+		t.Fatalf("switchToPulls did not reset modes cleanly")
+	}
+
+	w.toggleWalkthrough()
+	if !w.walkthroughMode.Peek() || w.tab.Peek() != 2 {
+		t.Fatalf("toggleWalkthrough should enable walkthrough without mutating active workspace tab")
+	}
+	w.toggleWalkthrough()
+	if w.walkthroughMode.Peek() {
+		t.Fatalf("second toggleWalkthrough should disable walkthrough")
+	}
+
+	// '?' shortcut should open helpOpen cleanly (previously broken by duplicate registration), and Escape closes it.
+	tt.Frame()
+	tt.Key(ui.Shift, ui.KeySlash)
+	tt.Frame()
+	if !w.helpOpen.Peek() {
+		t.Fatalf("expected '?' shortcut to open shortcuts help dialog")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if w.helpOpen.Peek() {
+		t.Fatalf("expected Escape to close shortcuts help dialog")
+	}
+}
+
+func TestChineseI18nCoverage(t *testing.T) {
+	dir := testRepo(t)
+	w, tt := newTestWindow(t, dir)
+	st := w.settingsSig.Peek()
+	st.Language = "zh-CN"
+	w.settings = st
+	w.settingsSig.Set(st)
+	tt.Frame()
+
+	for _, want := range []string{"变更", "Git", "评审", "AI 导览", "提交…", "已阅"} {
+		if !tt.HasText(want) {
+			t.Errorf("expected Chinese UI text %q in main view", want)
+		}
+	}
+
+	w.switchToGit()
+	tt.Frame()
+	gitTexts := strings.Join(tt.Texts(), "\n")
+	for _, want := range []string{"全部提交", "本地分支", "标签", "贮藏", "操作日志"} {
+		if !strings.Contains(gitTexts, want) {
+			t.Errorf("expected Chinese Git workspace text %q, got: %q", want, gitTexts)
+		}
+	}
+	w.switchToFiles()
+
+	w.commitOpen.Set(true)
+	w.reconcileCommitPaths()
+	tt.Frame()
+	for _, want := range []string{"提交变更", "提交标题", "详细描述", "全选", "全不选"} {
+		if !tt.HasText(want) {
+			t.Errorf("expected Chinese UI text %q in commit view", want)
+		}
+	}
+	w.commitOpen.Set(false)
+
+	w.helpOpen.Set(true)
+	tt.Frame()
+	for _, want := range []string{"快捷键一览", "导航", "Diff 与搜索", "AI 与设置"} {
+		if !tt.HasText(want) {
+			t.Errorf("expected Chinese UI text %q in shortcuts dialog", want)
+		}
+	}
+	w.helpOpen.Set(false)
+
+	w.globalSearchOpen.Set(true)
+	tt.Frame()
+	if !tt.HasText("跨文件全局搜索") || !tt.HasText("输入关键词搜索全部变更文件。") {
+		t.Errorf("expected Chinese UI text in global search dialog")
+	}
+	w.globalSearchOpen.Set(false)
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads in Chinese UI test: %v", u)
 	}
 }

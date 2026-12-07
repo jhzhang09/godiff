@@ -151,6 +151,11 @@ func runWithSchema(
 		if req.Model != "" {
 			args = append(args, "--model", req.Model)
 		}
+	case "agy":
+		args = []string{"-p", "--output-format", "stream-json"}
+		if req.Model != "" {
+			args = append(args, "--model", req.Model)
+		}
 	default:
 		return nil, "", "", fmt.Errorf("unknown agent %s", a.Name)
 	}
@@ -239,6 +244,8 @@ func (r *runner) line(data []byte) {
 		r.opencode(data)
 	case "pi":
 		r.pi(data)
+	case "agy":
+		r.claude(data)
 	}
 }
 

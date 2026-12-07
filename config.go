@@ -15,6 +15,54 @@ import (
 	"github.com/egoist/mygo"
 )
 
+// CodeThemeSpec accepts either a single string (built-in name or Zed theme path)
+// or separate light/dark paths: {"light": "...", "dark": "..."}.
+type CodeThemeSpec struct {
+	Single string
+	Light  string
+	Dark   string
+}
+
+func (c *CodeThemeSpec) UnmarshalJSON(data []byte) error {
+	var s string
+	if json.Unmarshal(data, &s) == nil {
+		c.Single = strings.TrimSpace(s)
+		c.Light, c.Dark = "", ""
+		return nil
+	}
+	var obj struct {
+		Light string `json:"light"`
+		Dark  string `json:"dark"`
+	}
+	if err := json.Unmarshal(data, &obj); err != nil {
+		return err
+	}
+	c.Single = ""
+	c.Light = strings.TrimSpace(obj.Light)
+	c.Dark = strings.TrimSpace(obj.Dark)
+	return nil
+}
+
+func (c CodeThemeSpec) MarshalJSON() ([]byte, error) {
+	if c.Light != "" || c.Dark != "" {
+		return json.Marshal(struct {
+			Light string `json:"light,omitempty"`
+			Dark  string `json:"dark,omitempty"`
+		}{Light: c.Light, Dark: c.Dark})
+	}
+	return json.Marshal(c.Single)
+}
+
+func (c CodeThemeSpec) For(dark bool) string {
+	if dark && c.Dark != "" {
+		return c.Dark
+	}
+	if !dark && c.Light != "" {
+		return c.Light
+	}
+	return c.Single
+}
+
 // Settings are the user's preferences, in ~/.godiff/godiff.jsonc as
 // codiff keeps its own in ~/.codiff/codiff.jsonc.
 type Settings struct {
@@ -44,9 +92,14 @@ type Settings struct {
 	SplitStagedUnstaged  bool    `json:"splitStagedUnstaged"`
 	MarkdownPreview      bool    `json:"markdownPreview"`
 	MarkdownOpenAsDiff   bool    `json:"markdownOpenAsDiff"`
-	DiffSplitPercent     float32 `json:"diffSplitPercent"`
-	Theme                string  `json:"theme"` // system, light or dark
-	WordWrap             bool    `json:"wordWrap"`
+	DiffSplitPercent     float32       `json:"diffSplitPercent"`
+	Theme                string        `json:"theme"` // system, light or dark
+	CodeTheme            CodeThemeSpec `json:"codeTheme,omitempty"`
+	WordWrap             bool          `json:"wordWrap"`
+	Language             string        `json:"language,omitempty"` // auto, en, zh-CN
+	IgnoreWhitespace     bool          `json:"ignoreWhitespace,omitempty"`
+	SkipNoiseFiles       bool          `json:"skipNoiseFiles,omitempty"`
+	PullRebase           bool          `json:"pullRebase,omitempty"`
 }
 
 func defaultSettings() Settings {
@@ -56,6 +109,8 @@ func defaultSettings() Settings {
 		ReviewCommentsPrefix: "# Address these Review Comments",
 		SidebarPosition:      "left",
 		Theme:                "system",
+		Language:             "auto",
+		SkipNoiseFiles:       true,
 	}
 }
 
@@ -75,6 +130,14 @@ func (s *Settings) normalize() {
 	}
 	if s.Theme != "system" && s.Theme != "light" && s.Theme != "dark" {
 		s.Theme = d.Theme
+	}
+	switch s.Language {
+	case "", "auto", "en", "zh-CN":
+	default:
+		s.Language = d.Language
+	}
+	if s.Language == "" {
+		s.Language = d.Language
 	}
 	if s.ReviewCommentsPrefix == "" {
 		s.ReviewCommentsPrefix = d.ReviewCommentsPrefix

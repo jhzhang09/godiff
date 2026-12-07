@@ -18,6 +18,7 @@ import (
 
 type walkthroughState struct {
 	result       *agent.Walkthrough
+	fingerprints map[string]string
 	running      bool
 	progress     string
 	steps        []string
@@ -29,6 +30,8 @@ type walkthroughState struct {
 	reviewed     map[string]bool
 	checked      bool
 	showOverview bool
+	skippedCount int
+	rulesPath    string
 }
 
 var runWalkthroughAgent = agent.RunWalkthrough
@@ -49,28 +52,130 @@ func (w *window) walkthroughFor(src source) *walkthroughState {
 	return st
 }
 
+type savedWalkthrough struct {
+	HeadHash     string             `json:"headHash,omitempty"`
+	Walkthrough  *agent.Walkthrough `json:"walkthrough"`
+	Fingerprints map[string]string  `json:"fingerprints,omitempty"`
+}
+
+func fingerprintsMatchStrict(saved map[string]string, files []*fileState) bool {
+	if len(saved) == 0 || len(files) == 0 {
+		return false
+	}
+	total := 0
+	matched := 0
+	for _, f := range files {
+		if f.Directory {
+			continue
+		}
+		total++
+		if fp, ok := saved[f.Path]; ok && fp != "" && fp == f.Fingerprint {
+			matched++
+		}
+	}
+	if total == 0 || matched == 0 {
+		return false
+	}
+	return matched*2 >= total
+}
+
+func (w *window) walkthroughChangedCount(st *walkthroughState) int {
+	if st == nil || st.result == nil || len(st.fingerprints) == 0 {
+		return 0
+	}
+	n := 0
+	seen := map[string]bool{}
+	for _, f := range w.files {
+		if f.Directory {
+			continue
+		}
+		seen[f.Path] = true
+		if fp, ok := st.fingerprints[f.Path]; !ok || fp != f.Fingerprint {
+			n++
+		}
+	}
+	for p := range st.fingerprints {
+		if !seen[p] {
+			n++
+		}
+	}
+	return n
+}
+
+func (w *window) clearWalkthroughFor(src source) {
+	if w.walkthroughs != nil {
+		if st := w.walkthroughs[src]; st != nil {
+			if st.cancel != nil {
+				st.cancel()
+			}
+			st.result = nil
+			st.fingerprints = nil
+			st.err = ""
+			st.step = 0
+			st.reviewed = map[string]bool{}
+			st.checked = false
+		}
+	}
+	if w.repo != nil {
+		_ = os.Remove(walkthroughPath(w.repo.Root, src))
+	}
+	if w.walkthroughTick != nil {
+		w.walkthroughTick.Update(func(n int) int { return n + 1 })
+	}
+}
+
 func (w *window) loadSavedWalkthrough(src source) {
 	st := w.walkthroughFor(src)
 	if st.checked {
 		return
 	}
 	st.checked = true
+	if src.kind == sourceWorkingTree && len(w.files) == 0 {
+		return
+	}
+	if w.repo == nil {
+		return
+	}
 	p := walkthroughPath(w.repo.Root, src)
 	if data, err := os.ReadFile(p); err == nil {
-		var wt agent.Walkthrough
-		if json.Unmarshal(data, &wt) == nil && len(wt.Steps) > 0 {
-			st.result = &wt
+		var sw savedWalkthrough
+		if json.Unmarshal(data, &sw) == nil && sw.Walkthrough != nil && len(sw.Walkthrough.Steps) > 0 {
+			if src.kind == sourceWorkingTree {
+				curHead := w.repo.HeadHash()
+				if sw.HeadHash == "" || (curHead != "" && sw.HeadHash != curHead) || !fingerprintsMatchStrict(sw.Fingerprints, w.files) {
+					return
+				}
+			}
+			st.result = sw.Walkthrough
+			st.fingerprints = sw.Fingerprints
 			w.walkthroughTick.Update(func(n int) int { return n + 1 })
+			return
+		}
+		// Only allow legacy raw format for non-working-tree sources (commit/PR/MR).
+		if src.kind != sourceWorkingTree {
+			var wt agent.Walkthrough
+			if json.Unmarshal(data, &wt) == nil && len(wt.Steps) > 0 {
+				st.result = &wt
+				w.walkthroughTick.Update(func(n int) int { return n + 1 })
+			}
 		}
 	}
 }
 
-func (w *window) saveWalkthrough(src source, wt *agent.Walkthrough) {
+func (w *window) saveWalkthrough(src source, wt *agent.Walkthrough, fps map[string]string) {
+	if w.repo == nil {
+		return
+	}
 	p := walkthroughPath(w.repo.Root, src)
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return
 	}
-	if data, err := json.MarshalIndent(wt, "", "  "); err == nil {
+	sw := savedWalkthrough{
+		HeadHash:     w.repo.HeadHash(),
+		Walkthrough:  wt,
+		Fingerprints: fps,
+	}
+	if data, err := json.MarshalIndent(sw, "", "  "); err == nil {
 		os.WriteFile(p, data, 0o644)
 	}
 }
@@ -94,7 +199,25 @@ func (w *window) startWalkthrough() {
 		return
 	}
 	req := w.agentRequest(files)
-	req.CustomPrompt = w.settingsSnapshot().WalkthroughPrompt
+	if custom := strings.TrimSpace(w.settingsSnapshot().WalkthroughPrompt); custom != "" {
+		if req.CustomPrompt != "" {
+			req.CustomPrompt = custom + "\n\n" + req.CustomPrompt
+		} else {
+			req.CustomPrompt = custom
+		}
+	}
+	inc, skipped := agent.FilterFilesForAI(req.Files, w.settingsSnapshot().SkipNoiseFiles)
+	req.Files = inc
+	st.skippedCount = len(skipped)
+	if w.repo != nil {
+		_, st.rulesPath = agent.LoadRepoRules(w.repo.Root)
+	}
+	fps := map[string]string{}
+	for _, f := range files {
+		if !f.Directory {
+			fps[f.Path] = f.Fingerprint
+		}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	st.running = true
 	st.err = ""
@@ -144,8 +267,9 @@ func (w *window) startWalkthrough() {
 				}
 			} else {
 				st.result = wt
+				st.fingerprints = fps
 				st.step = 0
-				w.saveWalkthrough(src, wt)
+				w.saveWalkthrough(src, wt, fps)
 			}
 			w.walkthroughTick.Update(func(n int) int { return n + 1 })
 		}
@@ -240,7 +364,7 @@ func sectionIcon(label string) *ui.SVG {
 }
 
 func (w *window) walkthroughSidebar(pal *palette) {
-	filterEl := ui.TextInput(w.filter).Placeholder("Filter files (⌘P)").Label("Filter files")
+	filterEl := ui.TextInput(w.filter).Placeholder(func() string { return w.t("sidebar.filter_files") }).Label("Filter files")
 	ui.Box().Style(s.Padding(0, 10, 8)).Children(func() {
 		filterEl.Style(s.Width(s.Fill))
 	})
@@ -253,11 +377,52 @@ func (w *window) walkthroughSidebar(pal *palette) {
 		q := strings.ToLower(strings.TrimSpace(w.filter.Get()))
 		st := w.walkthroughFor(src)
 
-		if st.result == nil {
+		if len(files) == 0 {
 			ui.Column().Style(s.Grow(1), s.Padding(16, 14), s.Gap(6)).Children(func() {
-				ui.Text("REVIEW FOCUS").Style(s.FontSize(10), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
-				ui.Text("Generate an AI walkthrough to explore these changes step by step.").
-					Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+				ui.Text(w.t("wt.review_focus")).Style(s.FontSize(10), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
+				ui.Text(w.t("empty.clean_worktree")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+			})
+			return
+		}
+
+		if st.result == nil {
+			ui.Column().Style(s.Grow(1), s.Padding(8, 14), s.Gap(10)).Children(func() {
+				ui.Column().Style(s.Gap(4), s.PaddingBottom(8), s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.cardBorder)).Children(func() {
+					ui.Text(w.t("wt.review_focus")).Style(s.FontSize(10), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
+					ui.Text(w.t("wt.empty_sidebar_hint")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+				})
+				ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.PaddingRight(10), s.Gap(4)).Children(func() {
+						shown := 0
+						for _, f := range files {
+							if f.Directory {
+								continue
+							}
+							if q != "" && !strings.Contains(strings.ToLower(f.Path), q) {
+								continue
+							}
+							shown++
+							if shown > 12 {
+								break
+							}
+							fs := f
+							ui.Row().Style(s.Padding(4, 6), s.Radius(6), s.Align(s.Center), s.Gap(6),
+								s.Hover(s.Background(pal.hover))).OnClick(func() {
+								w.switchToFiles()
+								w.jumpToFileLine(fs.Path, 0)
+							}).Children(func() {
+								fileIcon(fs, 13)
+								ui.Text(filepath.Base(fs.Path)).Style(s.FontSize(12), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+								if fs.Additions > 0 {
+									ui.Textf("+%d", fs.Additions).Style(s.Font(w.codeFont()), s.FontSize(10), s.TextColor(pal.addText))
+								}
+								if fs.Deletions > 0 {
+									ui.Textf("−%d", fs.Deletions).Style(s.Font(w.codeFont()), s.FontSize(10), s.TextColor(pal.delText))
+								}
+							})
+						}
+					})
+				})
 			})
 			return
 		}
@@ -266,9 +431,19 @@ func (w *window) walkthroughSidebar(pal *palette) {
 		if focus == "" {
 			focus = st.result.Title
 		}
-		ui.Column().Style(s.Padding(6, 14, 10), s.Gap(3),
+		reviewedCount := 0
+		for _, step := range st.result.Steps {
+			if st.reviewed[step.ID] {
+				reviewedCount++
+			}
+		}
+		ui.Column().Style(s.Padding(6, 14, 10), s.Gap(4),
 			s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.cardBorder)).Children(func() {
-			ui.Text("REVIEW FOCUS").Style(s.FontSize(10), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
+			ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+				ui.Text(w.t("wt.review_focus")).Style(s.FontSize(10), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted), s.Grow(1))
+				ui.Text(w.tf("wt.reviewed_progress", reviewedCount, len(st.result.Steps))).
+					Style(s.FontSize(10), s.FontWeight(s.Semibold), s.TextColor(pal.viewed))
+			})
 			ui.Text(focus).Style(s.FontSize(12), s.FontWeight(s.Medium))
 		})
 
@@ -279,7 +454,7 @@ func (w *window) walkthroughSidebar(pal *palette) {
 
 		groups := groupWalkthroughSteps(st.result.Steps, files)
 		ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
-			ui.Column().Style(s.Padding(10, 10, 16), s.Gap(10)).Children(func() {
+			ui.Column().Style(s.Padding(10, 14, 16, 10), s.Gap(10)).Children(func() {
 				for _, g := range groups {
 					ui.Column().Style(s.Gap(2)).Children(func() {
 						ui.Row().Style(s.Padding(2, 6, 4), s.Gap(5), s.Align(s.Center)).Children(func() {
@@ -342,13 +517,12 @@ func (w *window) walkthroughSidebar(pal *palette) {
 
 								// Step card
 								cardStyle := []s.Attr{
-									s.Grow(1), s.MinWidth(0), s.Padding(6, 9), s.Radius(8), s.Gap(3),
+									s.Grow(1), s.MinWidth(0), s.Padding(7, 9), s.Radius(9), s.Gap(3),
 									s.Hover(s.Background(pal.hover)),
 								}
 								if active {
 									cardStyle = append(cardStyle,
-										s.Background(s.Palette.Accent.Alpha(0.11)),
-										s.BorderWidth(1), s.BorderColor(s.Palette.Accent.Alpha(0.30)),
+										s.Background(pal.rowSelected),
 									)
 								}
 								ui.Column().Style(cardStyle...).Children(func() {
@@ -358,14 +532,14 @@ func (w *window) walkthroughSidebar(pal *palette) {
 										titleWt = s.Semibold
 									}
 									ui.Text(fmt.Sprintf("%d  %s", stepIdx+1, step.Title)).
-										Style(s.FontSize(12), s.FontWeight(titleWt), s.TextColor(titleCol), s.NoWrap(true))
+										Style(s.FontSize(12), s.FontWeight(titleWt), s.TextColor(titleCol), s.SingleLine(true), s.MinWidth(0))
 
 									maxFiles := min(4, len(step.Files))
 									for _, p := range step.Files[:maxFiles] {
 										fs := byPath[p]
 										ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 											ui.Text(filepath.Base(p)).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted),
-												s.Grow(1), s.MinWidth(0), s.Shrink(1), s.NoWrap(true))
+												s.Grow(1), s.MinWidth(0), s.Shrink(1), s.SingleLine(true))
 											if fs != nil {
 												if fs.Additions > 0 {
 													ui.Textf("+%d", fs.Additions).Style(s.Font(w.codeFont()), s.FontSize(10), s.TextColor(pal.addText))
@@ -420,6 +594,13 @@ func (w *window) walkthroughSurface() {
 							ui.Text(st.err).Style(s.FontSize(12), s.TextColor(pal.delText))
 						})
 					}
+					if changed := w.walkthroughChangedCount(st); changed > 0 && !st.running {
+						ui.Row().Style(s.Padding(8, 12), s.Radius(8), s.Gap(8), s.Align(s.Center), s.Background(pal.pill)).Children(func() {
+							ui.Text(w.tf("wt.files_changed", changed)).
+								Style(s.FontSize(12), s.TextColor(pal.ref), s.Grow(1))
+							ui.Button(w.t("wt.regenerate")).OnClick(w.startWalkthrough)
+						})
+					}
 
 					if st.showOverview && strings.TrimSpace(st.result.Overview) != "" {
 						ui.Column().Style(s.Padding(14, 18), s.Radius(10), s.Gap(6),
@@ -439,18 +620,24 @@ func (w *window) walkthroughSurface() {
 						done := st.reviewed[step.ID]
 
 						// Editorial Step Header (no enclosing box — 3px left accent bar)
-						ui.Row().Style(s.Align(s.Stretch), s.Gap(16), s.Padding(2, 0)).Children(func() {
+						ui.Row().Style(s.Align(s.Stretch), s.Gap(16), s.Padding(4, 0)).Children(func() {
 							ui.Box().Style(s.Width(3), s.Radius(2), s.Background(s.Palette.Accent))
 							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(8)).Children(func() {
+								eyebrow := w.tf("wt.step_of", st.step+1, len(st.result.Steps))
+								if sec := strings.TrimSpace(step.Section); sec != "" {
+									eyebrow += " · " + strings.ToUpper(sec)
+								}
+								ui.Text(eyebrow).Style(s.FontSize(10), s.FontWeight(s.Bold), s.TextColor(s.Palette.Accent))
+
 								ui.Row().Style(s.Align(s.Center), s.Gap(10)).Children(func() {
-									ui.Text(step.Title).Style(s.FontSize(20), s.FontWeight(s.Bold), s.Grow(1))
+									ui.Text(step.Title).Style(s.FontSize(22), s.FontWeight(s.Bold), s.Grow(1))
 									if step.Critical {
-										ui.Text("CRITICAL").Style(s.FontSize(10), s.FontWeight(s.Bold), s.Padding(3, 8), s.Radius(4),
+										ui.Text(w.t("wt.critical")).Style(s.FontSize(10), s.FontWeight(s.Bold), s.Padding(3, 8), s.Radius(4),
 											s.Background(pal.delBg), s.TextColor(pal.delText))
 									}
-									lbl := "Mark Reviewed"
+									lbl := w.t("wt.mark_reviewed")
 									if done {
-										lbl = "Reviewed ✓"
+										lbl = w.t("wt.reviewed")
 									}
 									btn := ui.Button(lbl).OnClick(func() {
 										st.reviewed[step.ID] = !st.reviewed[step.ID]
@@ -486,10 +673,18 @@ func (w *window) walkthroughSurface() {
 						for _, p := range step.Files {
 							wanted[p] = true
 						}
+						matched := 0
 						for i, f := range files {
 							if wanted[f.Path] {
+								matched++
 								w.fileCard(i, f)
 							}
+						}
+						if matched == 0 {
+							ui.Box().Style(s.Padding(14, 16), s.Radius(8), s.Background(pal.headerBg),
+								s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
+								ui.Text(w.t("wt.no_matching_files")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+							})
 						}
 					}
 				})
@@ -502,18 +697,44 @@ func (w *window) walkthroughSurface() {
 }
 
 func (w *window) walkthroughEmptySurface(pal *palette, st *walkthroughState) {
+	files := w.filesSig.Peek()
+	var fileCount, adds, dels int
+	for _, f := range files {
+		if f.Directory {
+			continue
+		}
+		fileCount++
+		adds += f.Additions
+		dels += f.Deletions
+	}
 	ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Background(pal.appBg), s.Padding(24)).Children(func() {
-		ui.Column().Style(s.MaxWidth(620), s.Width(s.Fill), s.Padding(28, 32), s.Radius(12), s.Gap(16),
+		ui.Column().Style(s.MaxWidth(580), s.Width(s.Fill), s.Padding(32, 36), s.Radius(14), s.Gap(18),
 			s.Background(pal.codeBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder),
-			s.Shadow(s.BoxShadow{Y: 2, Blur: 10, Color: s.RGBA(0, 0, 0, 0.06)})).Children(func() {
-			ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-				ui.Icon(iconSparkle).Style(s.Width(20), s.Height(20), s.TextColor(s.Palette.Accent))
-				ui.Column().Style(s.Gap(2), s.Grow(1)).Children(func() {
-					ui.Text("AI Walkthrough").Style(s.FontSize(17), s.FontWeight(s.Bold))
-					ui.Text("A guided step-by-step narrative tour from core changes to details.").
-						Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+			s.Shadow(s.BoxShadow{Y: 3, Blur: 14, Color: s.RGBA(0, 0, 0, 0.06)})).Children(func() {
+			ui.Row().Style(s.Gap(12), s.Align(s.Center)).Children(func() {
+				ui.Box().Style(s.Width(38), s.Height(38), s.Radius(10), s.Align(s.Center), s.Justify(s.Center),
+					s.Background(s.Palette.Accent.Alpha(0.12)), s.NoShrink(true)).Children(func() {
+					ui.Icon(iconSparkle).Style(s.Width(20), s.Height(20), s.TextColor(s.Palette.Accent))
+				})
+				ui.Column().Style(s.Gap(3), s.Grow(1)).Children(func() {
+					ui.Text(w.t("wt.empty_title")).Style(s.FontSize(18), s.FontWeight(s.Bold))
+					ui.Text(w.t("wt.empty_desc")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 				})
 			})
+
+			// Scope summary strip
+			if fileCount > 0 {
+				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(8, 12), s.Radius(8), s.Background(pal.headerBg),
+					s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
+					ui.Text(plural(fileCount, "file")).Style(s.FontSize(12), s.FontWeight(s.Semibold))
+					ui.Textf("+%d", adds).Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(pal.addText))
+					ui.Textf("−%d", dels).Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(pal.delText))
+					ui.Box().Style(s.Grow(1))
+					if w.settingsSnapshot().SkipNoiseFiles {
+						ui.Text(w.t("wt.smart_noise")).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
+					}
+				})
+			}
 
 			if st.err != "" {
 				ui.Box().Style(s.Padding(10, 14), s.Radius(8), s.Background(pal.delBg),
@@ -530,7 +751,7 @@ func (w *window) walkthroughEmptySurface(pal *palette, st *walkthroughState) {
 							Style(s.FontSize(13), s.FontWeight(s.Semibold), s.Grow(1))
 						ui.Text(formatElapsed(timeNow().Sub(st.started))).
 							Style(s.Font(w.codeFont()), s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-						ui.Button("Stop").OnClick(w.stopWalkthrough)
+						ui.Button(w.t("wt.stop")).OnClick(w.stopWalkthrough)
 					})
 					if len(st.steps) > 0 {
 						ui.Row().Style(s.Wrap(true), s.Gap(6)).Children(func() {
@@ -540,13 +761,25 @@ func (w *window) walkthroughEmptySurface(pal *palette, st *walkthroughState) {
 							}
 						})
 					}
+					if st.skippedCount > 0 || st.rulesPath != "" {
+						ui.Row().Style(s.Wrap(true), s.Gap(6)).Children(func() {
+							if st.skippedCount > 0 {
+								ui.Text(w.tf("wt.skipped_noise", st.skippedCount)).
+									Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
+							}
+							if st.rulesPath != "" {
+								ui.Text(w.tf("wt.using_rules", st.rulesPath)).
+									Style(s.FontSize(10), s.TextColor(s.Palette.Accent))
+							}
+						})
+					}
 				})
 			} else {
 				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
 					w.agentMenu()
 					w.modelMenu()
 					ui.Box().Style(s.Grow(1))
-					ui.PrimaryButton("Generate Walkthrough").OnClick(w.startWalkthrough)
+					ui.PrimaryButton(w.t("wt.generate")).OnClick(w.startWalkthrough)
 				})
 			}
 		})
@@ -559,7 +792,7 @@ func (w *window) walkthroughStepperBar(pal *palette, st *walkthroughState, files
 	ui.Row().Style(s.Padding(10, 16), s.Gap(10), s.Align(s.Center), s.NoShrink(true),
 		s.Background(pal.headerBg), s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.cardBorder)).Children(func() {
 		// Left ‹
-		ui.ButtonBase().Label("Previous step").Disabled(st.step <= 0).
+		ui.ButtonBase().Label(w.t("wt.prev_step")).Disabled(st.step <= 0).
 			Style(s.Width(28), s.Height(28), s.Radius(6), s.Align(s.Center), s.Justify(s.Center),
 				s.Hover(s.Background(pal.hover))).
 			OnClick(func() { w.stepWalkthrough(-1) }).
@@ -630,9 +863,9 @@ func (w *window) walkthroughStepperBar(pal *palette, st *walkthroughState, files
 			ui.Column().Style(s.Align(s.Center), s.Gap(5)).Children(func() {
 				ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
 					ui.Icon(iconShare).Style(s.Width(11), s.Height(11), s.TextColor(s.Palette.TextMuted))
-					ui.Text("SHARE").Style(s.FontSize(10), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
+					ui.Text(w.t("wt.share")).Style(s.FontSize(10), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
 				})
-				ui.ButtonBase().Label("Share HTML").Tooltip("Export Shareable HTML…").
+				ui.ButtonBase().Label(w.t("menu.export_html")).Tooltip(w.t("menu.export_html")).
 					Style(s.Width(24), s.Height(24), s.Radius(12), s.Align(s.Center), s.Justify(s.Center),
 						s.Background(pal.codeBg), s.BorderWidth(1.5), s.BorderColor(pal.cardBorder),
 						s.Hover(s.Background(pal.hover))).
@@ -649,36 +882,39 @@ func (w *window) walkthroughStepperBar(pal *palette, st *walkthroughState, files
 			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 				ui.Spinner().Style(s.Width(13), s.Height(13))
 				ui.Text(formatElapsed(timeNow().Sub(st.started))).Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-				ui.Button("Stop").OnClick(w.stopWalkthrough)
+				ui.Button(w.t("wt.stop")).OnClick(w.stopWalkthrough)
 			})
 		}
 
 		// Right ›
-		ui.ButtonBase().Label("Next step").Disabled(st.step >= len(st.result.Steps)-1).
+		ui.ButtonBase().Label(w.t("wt.next_step")).Disabled(st.step >= len(st.result.Steps)-1).
 			Style(s.Width(28), s.Height(28), s.Radius(6), s.Align(s.Center), s.Justify(s.Center),
 				s.Hover(s.Background(pal.hover))).
 			OnClick(func() { w.stepWalkthrough(1) }).
 			Children(func() {
-				ui.Icon(iconChevronLeft).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.TextMuted))
+				ui.Icon(iconChevronRight).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.TextMuted))
 			})
 
-		// Overflow menu (Overview, Regenerate, Agent, Model, Export)
-		ui.ButtonBase().Label("Walkthrough actions").Tooltip("Walkthrough options").
+		// Overflow menu (Overview, Regenerate, Clear, Agent, Export)
+		ui.ButtonBase().Label(w.t("wt.options")).Tooltip(w.t("wt.options")).
 			Style(s.Width(28), s.Height(28), s.Radius(6), s.Align(s.Center), s.Justify(s.Center),
 				s.Hover(s.Background(pal.hover))).
 			Children(func() {
 				ui.Icon(iconMore).Style(s.Width(15), s.Height(15), s.TextColor(s.Palette.TextMuted))
 			}).
 			Menu(func(m *ui.Menu) {
-				m.Item("Show Overview").Checked(st.showOverview).OnClick(func() {
+				m.Item(w.t("wt.show_overview")).Checked(st.showOverview).OnClick(func() {
 					st.showOverview = !st.showOverview
 					w.walkthroughTick.Update(func(n int) int { return n + 1 })
 				})
-				m.Item("Regenerate Walkthrough").Disabled(st.running).OnClick(w.startWalkthrough)
+				m.Item(w.t("wt.regenerate")).Disabled(st.running).OnClick(w.startWalkthrough)
+				m.Item(w.t("wt.clear")).Disabled(st.running).OnClick(func() {
+					w.clearWalkthroughFor(w.source)
+				})
 				m.Separator()
-				m.Submenu("Agent", func(sub *ui.Menu) {
+				m.Submenu(w.t("wt.agent"), func(sub *ui.Menu) {
 					installed, known := installedAgents()
-					sub.Item("Automatic").Checked(w.settingsSnapshot().AIAgent == "").OnClick(func() {
+					sub.Item(w.t("settings.ai_agent.auto")).Checked(w.settingsSnapshot().AIAgent == "").OnClick(func() {
 						cfg.Update(func(s *Settings) { s.AIAgent, s.AIModel = "", "" })
 					})
 					sub.Separator()
@@ -690,7 +926,7 @@ func (w *window) walkthroughStepperBar(pal *palette, st *walkthroughState, files
 						})
 					}
 				})
-				m.Item("Export Shareable HTML…").OnClick(w.exportShareDialog)
+				m.Item(w.t("menu.export_html")).OnClick(w.exportShareDialog)
 			})
 	})
 }
@@ -716,8 +952,8 @@ func (w *window) walkthroughBottomBar(pal *palette, st *walkthroughState) {
 		}).
 		Children(func() {
 			if hasNext {
-				ui.Text("Next:").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-				ui.Text(nextStep.Title).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.Grow(1), s.NoWrap(true))
+				ui.Text(w.t("wt.next_prefix")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+				ui.Text(nextStep.Title).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.Grow(1), s.SingleLine(true))
 				rightFile := ""
 				if len(nextStep.Files) > 0 {
 					rightFile = filepath.Base(nextStep.Files[0]) + " →"
@@ -726,8 +962,8 @@ func (w *window) walkthroughBottomBar(pal *palette, st *walkthroughState) {
 				}
 				ui.Text(rightFile).Style(s.Font(w.codeFont()), s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 			} else {
-				ui.Text("Finish Walkthrough").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.Grow(1))
-				ui.Text("Back to Tree →").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+				ui.Text(w.t("wt.finish")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.Grow(1))
+				ui.Text(w.t("wt.back_to_changes")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 			}
 		})
 }
