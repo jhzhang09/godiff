@@ -1,12 +1,3 @@
-// Godiff is a native, minimal, local diff viewer for reviewing Git changes
-// and committing them, after codiff, drawn by MyGo.
-//
-//	godiff                 the uncommitted changes of the repository here
-//	godiff <path>          those of another repository
-//	godiff <commit>        a commit, as HEAD~1 or a1b2c3d
-//	godiff <branch>        the work tree's changes since it branched off
-//	godiff --pr <number>   a pull request on GitHub, as owner/repo#123 or
-//	                       its URL too
 package main
 
 import (
@@ -22,36 +13,45 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/egoist/godiff/internal/diff"
 	"github.com/egoist/godiff/internal/git"
 	"github.com/egoist/godiff/internal/github"
+	"github.com/egoist/godiff/internal/gitlab"
+	"github.com/egoist/godiff/internal/share"
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-const usage = `Usage: godiff [<commit> | <branch> | <pull request>] [<path>]
+const usage = `Usage: godiff [<commit> | <branch> | <a..b> | <pr/mr> | <plan.md>] [<path>]
 
 Review the uncommitted changes of the Git repository at <path> (default:
-the current directory), a commit, the work tree's changes since it
-branched off <branch>, or a pull request on GitHub, named as
-owner/repo#123 or by its URL.
+the current directory), a commit, a branch comparison, an a..b / a...b range,
+a GitHub Pull Request, a GitLab Merge Request, or a Markdown plan file.
 
 Options:
-  --commit <ref>   review a commit
-  --branch <ref>   compare the work tree with a branch
-  --pr <number>    review a pull request of the repository's GitHub remote
-  --cwd <dir>      the directory relative paths start from
-  -h, --help       show this help
+  --commit <ref>     review a commit
+  --branch <ref>     compare the work tree with a branch
+  --range <a..b>     compare a commit range (a..b or a...b)
+  --pr <number>      review a GitHub pull request
+  --mr <number>      review a GitLab merge request
+  --plan <file.md>   review a Markdown plan file
+  -w, --walkthrough  open in AI Walkthrough mode
+  --share [out.html] export a standalone HTML diff/walkthrough and exit
+  --cwd <dir>        the directory relative paths start from
+  -h, --help         show this help
 `
 
-// request is what a command line asks to open.
 type request struct {
-	dir string
-	src source
+	dir         string
+	src         source
+	walkthrough bool
+	share       bool
+	shareOut    string
 }
 
 var commitLike = regexp.MustCompile(`^([0-9a-fA-F]{4,64}|(HEAD|@)([~^][0-9]*)*|.*[~^].*|.*@\{.*\})$`)
 
-// parseArgs reads a command line, relative to dir.
 func parseArgs(args []string, dir string) (request, error) {
 	req := request{dir: dir}
 	var refs []string
@@ -60,14 +60,51 @@ func parseArgs(args []string, dir string) (request, error) {
 		switch {
 		case a == "-h" || a == "--help":
 			return req, errHelp
+		case a == "-w" || a == "--walkthrough":
+			req.walkthrough = true
+		case a == "--share":
+			req.share = true
+			if i+1 < len(args) && strings.HasSuffix(strings.ToLower(args[i+1]), ".html") {
+				i++
+				req.shareOut = resolve(dir, args[i])
+			}
+		case strings.HasPrefix(a, "--share="):
+			req.share = true
+			req.shareOut = resolve(dir, strings.TrimPrefix(a, "--share="))
+		case a == "--plan":
+			if i+1 >= len(args) {
+				return req, fmt.Errorf("--plan needs a file path")
+			}
+			i++
+			req.src = source{kind: sourcePlan, ref: resolve(dir, args[i])}
+		case a == "--range":
+			if i+1 >= len(args) {
+				return req, fmt.Errorf("--range needs a..b or a...b")
+			}
+			i++
+			req.src = source{kind: sourceRange, ref: args[i]}
 		case a == "--pr":
 			if i+1 >= len(args) {
 				return req, fmt.Errorf("--pr needs a pull request")
 			}
 			i++
 			req.src = source{kind: sourcePull, ref: args[i]}
+		case a == "--mr":
+			if i+1 >= len(args) {
+				return req, fmt.Errorf("--mr needs a merge request")
+			}
+			i++
+			req.src = source{kind: sourceMergeRequest, ref: args[i]}
+		case a == "pr" && i+1 < len(args):
+			i++
+			req.src = source{kind: sourcePull, ref: args[i]}
+		case a == "mr" && i+1 < len(args):
+			i++
+			req.src = source{kind: sourceMergeRequest, ref: args[i]}
 		case isPullArg(a):
 			req.src = source{kind: sourcePull, ref: a}
+		case isMergeArg(a):
+			req.src = source{kind: sourceMergeRequest, ref: a}
 		case a == "--commit" || a == "--branch":
 			if i+1 >= len(args) {
 				return req, fmt.Errorf("%s needs a revision", a)
@@ -79,29 +116,54 @@ func parseArgs(args []string, dir string) (request, error) {
 			}
 			req.src = source{kind: kind, ref: args[i]}
 		case strings.HasPrefix(a, "-psn_"), a == "":
-			// What macOS passes to apps opened from Finder.
 		case strings.HasPrefix(a, "-"):
 			return req, fmt.Errorf("unknown option %s", a)
 		case strings.HasPrefix(a, "/") || strings.HasPrefix(a, "./") || strings.HasPrefix(a, "../") || strings.HasPrefix(a, "~"):
-			req.dir = resolve(dir, a)
+			p := resolve(dir, a)
+			if fi, err := os.Stat(p); err == nil && !fi.IsDir() && isMarkdownPath(p) && req.src.kind == sourceWorkingTree {
+				req.src = source{kind: sourcePlan, ref: p}
+			} else {
+				req.dir = p
+			}
 		default:
 			refs = append(refs, a)
 		}
 	}
+
 	for _, a := range refs {
-		if fi, err := os.Stat(resolve(dir, a)); err == nil && fi.IsDir() && !commitLike.MatchString(a) {
-			req.dir = resolve(dir, a)
-			continue
+		p := resolve(dir, a)
+		if fi, err := os.Stat(p); err == nil {
+			if fi.IsDir() && !commitLike.MatchString(a) {
+				req.dir = p
+				continue
+			}
+			if !fi.IsDir() && isMarkdownPath(p) && req.src.kind == sourceWorkingTree {
+				req.src = source{kind: sourcePlan, ref: p}
+				continue
+			}
 		}
 		if req.src.kind != sourceWorkingTree {
 			return req, fmt.Errorf("unexpected argument %s", a)
 		}
+		if _, _, _, ok := git.ParseRange(a); ok {
+			req.src = source{kind: sourceRange, ref: a}
+			continue
+		}
 		req.src = source{kind: sourceBranch, ref: a}
 	}
-	// A revision is a commit unless it names a branch.
+
 	if req.src.kind == sourcePull {
 		if repo, err := git.Open(req.dir); err == nil {
 			ref, err := resolvePull(repo, req.src.ref)
+			if err != nil {
+				return req, err
+			}
+			req.src.ref = ref
+		}
+	}
+	if req.src.kind == sourceMergeRequest {
+		if repo, err := git.Open(req.dir); err == nil {
+			ref, err := resolveMergeRequest(repo, req.src.ref)
 			if err != nil {
 				return req, err
 			}
@@ -126,10 +188,13 @@ func parseArgs(args []string, dir string) (request, error) {
 
 var errHelp = fmt.Errorf("help")
 
-// isPullArg reports whether an argument names a pull request: its URL,
-// owner/repo#123 or #123.
 func isPullArg(a string) bool {
 	_, _, ok := github.ParsePull(a)
+	return ok
+}
+
+func isMergeArg(a string) bool {
+	_, _, ok := gitlab.ParseMergeRequest(a)
 	return ok
 }
 
@@ -148,11 +213,9 @@ func resolve(dir, p string) string {
 var (
 	welcomeMu  sync.Mutex
 	welcomeWin *mygo.Window
-	// launched is set once the windows of the launch are open.
-	launched atomic.Bool
+	launched   atomic.Bool
 )
 
-// noWindows reports whether no window is open.
 func noWindows() bool {
 	windowsMu.Lock()
 	n := len(windows)
@@ -162,8 +225,33 @@ func noWindows() bool {
 	return n == 0 && (welcomeWin == nil || welcomeWin.IsDestroyed())
 }
 
-// showWelcome shows the window that opens a repository, with why none
-// was.
+type welcome struct{ err error }
+
+func (v *welcome) view() {
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(14), s.Padding(28)).Children(func() {
+		ui.Icon(iconFileDiff).Style(s.Width(40), s.Height(40), s.TextColor(s.Palette.Accent))
+		ui.Text("Godiff").Style(s.FontSize(22), s.FontWeight(s.Bold))
+		if v.err != nil {
+			ui.Text(v.err.Error()).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+		} else {
+			ui.Text("Open a Git repository to review its changes.").Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
+		}
+		ui.Row().Style(s.Gap(8)).Children(func() {
+			ui.PrimaryButton("Open Repository…").OnClick(openFolder)
+			ui.Button("Open Plan…").OnClick(func() {
+				go func() {
+					paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Title: "Open Markdown Plan"})
+					if err != nil || len(paths) == 0 {
+						return
+					}
+					_ = openWindow("", source{kind: sourcePlan, ref: paths[0]})
+					closeWelcome()
+				}()
+			})
+		})
+	})
+}
+
 func showWelcome(err error) {
 	welcomeMu.Lock()
 	defer welcomeMu.Unlock()
@@ -193,18 +281,126 @@ func closeWelcome() {
 	welcomeWin = nil
 }
 
-// open opens a window for a command line, or the welcome window when it
-// names no repository.
+func openWindow(dir string, src source) error {
+	return openWindowWithOpts(dir, src, false)
+}
+
+func openWindowWithOpts(dir string, src source, walkthrough bool) error {
+	var repo *git.Repo
+	if src.kind != sourcePlan {
+		var err error
+		repo, err = git.Open(dir)
+		if err != nil {
+			return err
+		}
+		noteRecent(repo.Root)
+	}
+	mygo.RunOnMain(func() {
+		w := newWindow(repo, src)
+		if walkthrough {
+			w.walkthroughMode.Set(true)
+			w.autoWalkthrough = true
+		}
+		w.open()
+	})
+	return nil
+}
+
 func open(req request, fromUser bool) {
 	if !fromUser {
-		// Started from Finder or the Dock: the repository of last time.
 		if recent := state.recent(); len(recent) > 0 && openWindow(recent[0], source{}) == nil {
 			return
 		}
 	}
-	if err := openWindow(req.dir, req.src); err != nil {
+	if err := openWindowWithOpts(req.dir, req.src, req.walkthrough); err != nil {
 		showWelcome(err)
 	}
+}
+
+func openConfig() {
+	p := cfg.ensure()
+	go openEditor(cfg.Get().EditorCommand, "", p, 1)
+}
+
+func abbreviateHome(p string) string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return p
+	}
+	if p == home {
+		return "~"
+	}
+	if rest, ok := strings.CutPrefix(p, home+string(filepath.Separator)); ok {
+		return "~" + string(filepath.Separator) + rest
+	}
+	return p
+}
+
+func watchMainThread() {
+	for range time.Tick(500 * time.Millisecond) {
+		start := time.Now()
+		mygo.RunOnMain(func() {
+			if d := time.Since(start); d > 30*time.Millisecond {
+				log.Printf("main thread stall: %v", d)
+			}
+		})
+	}
+}
+
+func (w *window) writeShareHTML(dst string) error {
+	var diffFiles []*diff.File
+	for _, f := range w.files {
+		diffFiles = append(diffFiles, f.File)
+	}
+	var comments []share.Comment
+	for _, cm := range w.comments {
+		if cm.pending() {
+			comments = append(comments, share.Comment{
+				Path:  cm.path,
+				Label: cm.label(),
+				Text:  cm.currentText(),
+			})
+		}
+	}
+	var wt = w.walkthroughFor(w.source).result
+	htmlBytes, err := share.RenderHTML(share.ExportOptions{
+		Title:       w.title(),
+		Branch:      w.branch,
+		Files:       diffFiles,
+		Comments:    comments,
+		Analysis:    w.analysisResult(),
+		Walkthrough: wt,
+		DiffStyle:   w.settingsSnapshot().DiffStyle,
+	})
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(dst, htmlBytes, 0o644)
+}
+
+func runShareCLI(req request) error {
+	var repo *git.Repo
+	if req.src.kind != sourcePlan {
+		var err error
+		repo, err = git.Open(req.dir)
+		if err != nil {
+			return err
+		}
+	}
+	w := newWindow(repo, req.src)
+	w.load()
+	if w.loadErr != nil {
+		return w.loadErr
+	}
+	out := req.shareOut
+	if out == "" {
+		out = fmt.Sprintf("godiff-share-%s.html", time.Now().Format("20060102-150405"))
+	}
+	if err := w.writeShareHTML(out); err != nil {
+		return err
+	}
+	fmt.Println(out)
+	return nil
 }
 
 func main() {
@@ -219,18 +415,23 @@ func main() {
 		fmt.Fprintln(os.Stderr, "godiff:", err)
 		os.Exit(2)
 	}
-	// The command line names a repository, unless the app was started from
-	// Finder or the Dock, in /, or by `mygo dev`, in its project.
+	if req.share {
+		if err := runShareCLI(req); err != nil {
+			fmt.Fprintln(os.Stderr, "godiff:", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	fromUser := len(args) > 0 || dir != wd || (wd != "/" && wd != "" && os.Getenv("MYGO_ENV") != "development")
 
 	name := "Godiff"
 	if n := os.Getenv("GODIFF_NAME"); n != "" {
-		// Another name runs apart from the installed app, for testing.
 		name = n
 	}
 	mygo.App.SetName(name)
 	if !mygo.App.RequestSingleInstanceLock() {
-		return // the running instance opens the window
+		return
 	}
 	mygo.App.OnSecondInstance(func(args []string, workingDir string) {
 		if len(args) > 0 {
@@ -247,7 +448,8 @@ func main() {
 	mygo.App.OnOpenFile(func(path string) {
 		go open(request{dir: path}, true)
 	})
-	state.open() // before the menu, which lists the recent repositories
+	state.open()
+	detectAgents = true
 	applyTheme(cfg.Get())
 	mygo.App.SetMenu(buildMenu())
 	cfg.OnChange(func(s Settings) {
@@ -262,14 +464,11 @@ func main() {
 		}
 	})
 	mygo.App.OnActivate(func(hasVisibleWindows bool) {
-		// A click on the Dock icon with no window open opens the last
-		// repository; the activation of the launch itself does not.
 		if !hasVisibleWindows && launched.Load() && noWindows() {
 			go open(request{dir: wd}, false)
 		}
 	})
 	if path := os.Getenv("GODIFF_CPUPROFILE"); path != "" {
-		// The whole session, written as the app quits.
 		if f, err := os.Create(path); err == nil {
 			pprof.StartCPUProfile(f)
 			mygo.App.OnQuit(func() {
@@ -279,7 +478,6 @@ func main() {
 		}
 	}
 	if path := os.Getenv("GODIFF_STARTUP_PROFILE"); path != "" {
-		// The first seconds, which draw the window for the first time.
 		if f, err := os.Create(path); err == nil {
 			pprof.StartCPUProfile(f)
 			go func() {
@@ -289,7 +487,7 @@ func main() {
 			}()
 		}
 	}
-	fetchAvatars, detectAgents = true, true
+	debugFrames := os.Getenv("GODIFF_DEBUG") != ""
 	mygo.App.WhenReady(func() {
 		if debugFrames {
 			go watchMainThread()

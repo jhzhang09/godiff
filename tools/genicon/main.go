@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -18,9 +19,9 @@ func main() {
 		log.Fatal(err)
 	}
 	svg := ui.MustParseSVG(data)
-	img := ui.Render(func(c *ui.Context) {
-		c.Root().Background(ui.Transparent)
-		ui.Image(c, svg).Size(1024, 1024)
+	img := ui.Render(func() {
+		ui.Current().Root().Style(s.Background(s.Transparent))
+		ui.Image(svg).Style(s.Width(1024), s.Height(1024))
 	}, 1024, 1024, 1)
 	f, err := os.Create("resources/icon.png")
 	if err != nil {

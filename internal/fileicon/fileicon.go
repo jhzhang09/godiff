@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -16,11 +17,11 @@ type Icon struct {
 	// no kind known.
 	Token       string
 	SVG         *ui.SVG
-	Light, Dark ui.Color
+	Light, Dark s.Color
 }
 
 // Color is the icon's color in the light or the dark.
-func (i *Icon) Color(dark bool) ui.Color {
+func (i *Icon) Color(dark bool) s.Color {
 	if dark {
 		return i.Dark
 	}
@@ -35,7 +36,7 @@ var (
 func load() {
 	icons = make(map[string]*Icon, len(symbols))
 	for token, svg := range symbols {
-		icons[token] = &Icon{Token: token, SVG: ui.MustParseSVG([]byte(svg)), Light: ui.Hex(lightColors[token]), Dark: ui.Hex(darkColors[token])}
+		icons[token] = &Icon{Token: token, SVG: ui.MustParseSVG([]byte(svg)), Light: s.Hex(lightColors[token]), Dark: s.Hex(darkColors[token])}
 	}
 }
 

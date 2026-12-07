@@ -1,101 +1,186 @@
 package main
 
 import (
+	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/egoist/godiff/internal/agent"
+	"github.com/egoist/godiff/internal/git"
 	"github.com/egoist/godiff/internal/github"
+	"github.com/egoist/godiff/internal/gitlab"
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/command"
 )
 
-// command is an action of the command bar.
-type command struct {
-	title string
-	hint  string // a description, or the shortcut
-	keys  string
-	run   func()
-}
-
-// commands lists the command bar's actions, in its order.
-func (w *window) commands() []command {
-	selected := ""
-	if w.current >= 0 && w.current < len(w.files) {
-		selected = w.files[w.current].Path
-	}
-	layout := "Switch to Unified"
-	if !w.split() {
-		layout = "Switch to Split"
-	}
-	wrap := "Enable Word Wrap"
-	if w.settings.WordWrap {
-		wrap = "Disable Word Wrap"
-	}
-	// Going to the notes of the agent's review, when there are.
-	notes := func(dir int) func() {
-		if len(w.notes) == 0 {
-			return nil
+func (w *window) palette() {
+	items := ui.NewMemoFunc(func() []command.Item {
+		st := w.settingsSig.Get()
+		src := w.sourceSig.Get()
+		files := w.filesSig.Get()
+		cur := w.currentFile.Get()
+		selected := ""
+		if cur >= 0 && cur < len(files) {
+			selected = files[cur].Path
 		}
-		return func() { w.nextNote(dir) }
-	}
-	whitespace := "Show Whitespace Changes"
-	if w.settings.ShowWhitespace {
-		whitespace = "Hide Whitespace Changes"
-	}
-	return []command{
-		{title: "Focus File Filter", keys: "⌘P", run: w.focusFilter},
-		{title: "Find in Diffs", keys: "⌘F", run: func() { w.finding = true }},
-		{title: "Open Commit", hint: "Review a commit", run: func() { w.openDialog(dialogCommit) }},
-		{title: "Open Branch", hint: "Compare with a branch", run: func() { w.openDialog(dialogBranch) }},
-		{title: "Open Pull Request", hint: "Review a pull request on GitHub", run: func() { w.openDialog(dialogPull) }},
-		{title: "Open Folder", keys: "⌘O", run: openFolder},
-		{title: "Show File Tree", run: func() { w.tab, w.sidebarShown = 0, true }},
-		{title: "Show History", run: func() { w.tab, w.sidebarShown = 1, true }},
-		{title: "Show Pull Requests", keys: "⌘3", run: w.showPulls},
-		{title: "Review with AI", hint: w.agentHint(), keys: "⌘⇧I", run: w.reviewWithAI},
-		{title: "Stop the AI Review", run: w.stopAnalysis},
-		{title: "Next AI Note", keys: "N", run: notes(1)},
-		{title: "Previous AI Note", keys: "⇧N", run: notes(-1)},
-		{title: "Group Files by Kind", run: func() { w.chooseGrouping(groupKind) }},
-		{title: "Group Files by AI Review", run: func() { w.chooseGrouping(groupAI) }},
-		{title: "Ungroup Files", run: func() { w.chooseGrouping(groupNone) }},
-		{title: "Show Uncommitted Changes", run: func() { w.setSource(w.launchWorkTree()) }},
-		{title: "Commit…", run: func() {
-			if w.source.kind == sourceWorkingTree && !w.commitOpen {
+		layout := "Switch to Unified"
+		if st.DiffStyle == "unified" {
+			layout = "Switch to Split"
+		}
+		wrap := "Enable Word Wrap"
+		if st.WordWrap {
+			wrap = "Disable Word Wrap"
+		}
+		whitespace := "Show Whitespace Changes"
+		if st.ShowWhitespace {
+			whitespace = "Hide Whitespace Changes"
+		}
+		expandUnchanged := "Expand Unchanged Lines"
+		if st.ExpandUnchanged {
+			expandUnchanged = "Collapse Unchanged Lines"
+		}
+		splitLabel := "Split Staged & Unstaged"
+		if st.SplitStagedUnstaged {
+			splitLabel = "Combine Staged & Unstaged"
+		}
+		return []command.Item{
+			{ID: "filter", Title: "Focus File Filter", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyP}},
+			{ID: "find", Title: "Find in Diffs", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyF}},
+			{ID: "save", Title: "Save Edited Files", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyS}, Disabled: !w.hasDirtyFiles()},
+			{ID: "def", Title: "Go to Definition", Detail: selected, Shortcut: command.Shortcut{Key: ui.KeyF12}},
+			{ID: "open-commit", Title: "Open Commit…", Detail: "Review a commit"},
+			{ID: "open-branch", Title: "Open Branch…", Detail: "Compare with a branch"},
+			{ID: "open-range", Title: "Open Range…", Detail: "Compare a..b or a...b commits"},
+			{ID: "open-pull", Title: "Open Pull Request…", Detail: "Review a GitHub Pull Request"},
+			{ID: "open-mr", Title: "Open Merge Request…", Detail: "Review a GitLab Merge Request"},
+			{ID: "open-plan", Title: "Open Plan…", Detail: "Review a Markdown plan file"},
+			{ID: "open-folder", Title: "Open Folder…", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyO}},
+			{ID: "tab-files", Title: "Show File Tree", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.Key1}},
+			{ID: "tab-history", Title: "Show History", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.Key2}},
+			{ID: "tab-pulls", Title: "Show Pull / Merge Requests", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.Key3}},
+			{ID: "ai-review", Title: "Review with AI", Detail: w.agentHint(), Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyI}},
+			{ID: "ai-walkthrough", Title: "Toggle AI Walkthrough", Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyW}},
+			{ID: "export-html", Title: "Export Shareable HTML…"},
+			{ID: "install-skill", Title: "Install Agent Skill…"},
+			{ID: "group-kind", Title: "Group Files by Kind"},
+			{ID: "group-ai", Title: "Group Files by AI Review"},
+			{ID: "group-none", Title: "Ungroup Files"},
+			{ID: "split-staged", Title: splitLabel, Disabled: src.kind != sourceWorkingTree},
+			{ID: "worktree", Title: "Show Uncommitted Changes"},
+			{ID: "commit", Title: "Commit…", Disabled: src.kind != sourceWorkingTree},
+			{ID: "copy-comments", Title: "Copy Review Comments", Disabled: len(w.commentsSig.Get()) == 0},
+			{ID: "submit-review", Title: "Submit Review", Detail: "Approve, comment, or request changes", Disabled: src.kind != sourcePull && src.kind != sourceMergeRequest},
+			{ID: "open-editor", Title: "Open File in Editor", Detail: selected, Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyO}},
+			{ID: "toggle-sidebar", Title: "Toggle Sidebar", Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyB}},
+			{ID: "collapse-all", Title: "Collapse All Files"},
+			{ID: "expand-all", Title: "Expand All Files"},
+			{ID: "toggle-layout", Title: "Toggle Diff Layout", Detail: layout},
+			{ID: "toggle-wrap", Title: "Toggle Word Wrap", Detail: wrap, Shortcut: command.Shortcut{Mods: ui.Alt, Key: ui.KeyZ}},
+			{ID: "toggle-whitespace", Title: "Toggle Whitespace", Detail: whitespace},
+			{ID: "toggle-expand-unchanged", Title: "Toggle Expand Unchanged", Detail: expandUnchanged},
+			{ID: "font-up", Title: "Increase Code Font Size", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyEqual}},
+			{ID: "font-down", Title: "Decrease Code Font Size", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyMinus}},
+			{ID: "font-reset", Title: "Reset Code Font Size", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.Key0}},
+			{ID: "open-config", Title: "Open Config File…"},
+			{ID: "refresh", Title: "Refresh Changes", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyR}},
+			{ID: "shortcuts", Title: "Keyboard Shortcuts"},
+		}
+	}, nil)
+
+	command.Palette(w.cmdState, items, func(id string) {
+		switch id {
+		case "filter":
+			w.sidebarShown.Set(true)
+			w.tab.Set(0)
+		case "find":
+			w.finding.Set(true)
+		case "save":
+			w.saveAll()
+		case "def":
+			cur := w.currentFile.Peek()
+			if cur >= 0 && cur < len(w.files) {
+				w.lookupDefinitionAtCursor(w.files[cur])
+			}
+		case "open-commit":
+			w.openDialog(dialogCommit)
+		case "open-branch":
+			w.openDialog(dialogBranch)
+		case "open-range":
+			w.openDialog(dialogRange)
+		case "open-pull":
+			w.openDialog(dialogPull)
+		case "open-mr":
+			w.openDialog(dialogMerge)
+		case "open-plan":
+			w.openPlanDialog()
+		case "open-folder":
+			openFolder()
+		case "tab-files":
+			w.tab.Set(0)
+			w.sidebarShown.Set(true)
+		case "tab-history":
+			w.tab.Set(1)
+			w.sidebarShown.Set(true)
+		case "tab-pulls":
+			w.showPulls()
+		case "ai-review":
+			w.reviewWithAI()
+		case "ai-walkthrough":
+			w.walkthroughMode.Update(func(v bool) bool { return !v })
+		case "export-html":
+			w.exportShareDialog()
+		case "install-skill":
+			installAgentSkill()
+		case "group-kind":
+			w.chooseGrouping(groupKind)
+		case "group-ai":
+			w.chooseGrouping(groupAI)
+		case "group-none":
+			w.chooseGrouping(groupNone)
+		case "split-staged":
+			cfg.Update(func(s *Settings) { s.SplitStagedUnstaged = !s.SplitStagedUnstaged })
+		case "worktree":
+			w.setSource(w.launchWorkTree())
+		case "commit":
+			if w.source.kind == sourceWorkingTree && !w.commitOpen.Peek() {
 				w.toggleCommit()
 			}
-		}},
-		{title: "Copy Review Comments", run: w.copyComments},
-		{title: "Submit Review", hint: "Approve, comment or request changes", run: w.openSubmit},
-		{title: "Open Pull Request on GitHub", run: w.openPullOnGitHub},
-		{title: "Copy Review Comments and Close", run: func() {
+		case "copy-comments":
 			w.copyComments()
-			if w.win != nil {
-				w.win.Close()
-			}
-		}},
-		{title: "Toggle Viewed", hint: selected, run: func() {
-			if w.current >= 0 && w.current < len(w.files) {
-				f := w.files[w.current]
-				w.setViewed(f, !w.isViewed(f))
-			}
-		}},
-		{title: "Open File in Editor", hint: selected, keys: "⌘⇧O", run: w.openCurrent},
-		{title: "Toggle Sidebar", keys: "⌘⇧B", run: w.toggleSidebar},
-		{title: "Collapse All Files", run: func() { w.setAllCollapsed(true) }},
-		{title: "Expand All Files", run: func() { w.setAllCollapsed(false) }},
-		{title: "Toggle Diff Layout", hint: layout, run: toggleLayout},
-		{title: "Toggle Word Wrap", hint: wrap, keys: "⌥Z", run: toggleWrap},
-		{title: "Toggle Whitespace", hint: whitespace, run: func() {
+		case "submit-review":
+			w.openSubmit()
+		case "open-editor":
+			w.openCurrent()
+		case "toggle-sidebar":
+			w.toggleSidebar()
+		case "collapse-all":
+			w.setAllCollapsed(true)
+		case "expand-all":
+			w.setAllCollapsed(false)
+		case "toggle-layout":
+			toggleLayout()
+		case "toggle-wrap":
+			toggleWrap()
+		case "toggle-whitespace":
 			cfg.Update(func(s *Settings) { s.ShowWhitespace = !s.ShowWhitespace })
-		}},
-		{title: "Increase Code Font Size", keys: "⌘+", run: func() { changeFontSize(1) }},
-		{title: "Decrease Code Font Size", keys: "⌘-", run: func() { changeFontSize(-1) }},
-		{title: "Reset Code Font Size", keys: "⌘0", run: func() { changeFontSize(0) }},
-		{title: "Open Config File", run: openConfig},
-		{title: "Refresh Changes", keys: "⌘R", run: w.refresh},
-		{title: "Keyboard Shortcuts", keys: "⇧?", run: func() { w.help = true }},
-	}
+		case "toggle-expand-unchanged":
+			cfg.Update(func(s *Settings) { s.ExpandUnchanged = !s.ExpandUnchanged })
+		case "font-up":
+			changeFontSize(1)
+		case "font-down":
+			changeFontSize(-1)
+		case "font-reset":
+			changeFontSize(0)
+		case "open-config":
+			openConfig()
+		case "refresh":
+			w.refresh()
+		case "shortcuts":
+			w.helpOpen.Set(true)
+		}
+	})
 }
 
 func toggleLayout() {
@@ -110,7 +195,6 @@ func toggleLayout() {
 
 func toggleWrap() { cfg.Update(func(s *Settings) { s.WordWrap = !s.WordWrap }) }
 
-// changeFontSize makes the code larger or smaller, or resets it with 0.
 func changeFontSize(delta int) {
 	cfg.Update(func(s *Settings) {
 		if delta == 0 {
@@ -121,325 +205,180 @@ func changeFontSize(delta int) {
 	})
 }
 
-func openConfig() {
-	path := cfg.ensure()
-	go func() {
-		if err := openEditor(cfg.Get().EditorCommand, "", path, 0); err != nil {
-			mygo.Dialog.Error("Could not open the config file", err.Error())
+func (w *window) agentHint() string {
+	if ag, ok := w.chosenAgent(); ok {
+		return ag.Label
+	}
+	return "No agent installed"
+}
+
+func (w *window) chosenAgent() (agent.Agent, bool) {
+	if name := w.settingsSnapshot().AIAgent; name != "" {
+		if a, ok := agent.ByName(name); ok {
+			return a, true
 		}
+	}
+	if installed, done := installedAgents(); len(installed) > 0 {
+		return installed[0], true
+	} else if !done && !detectAgents {
+		installed = agent.Installed()
+		if len(installed) > 0 {
+			return installed[0], true
+		}
+	}
+	return agent.Agent{}, false
+}
+
+func (w *window) openDialog(k dialogKind) {
+	w.dialogKindSig.Set(k)
+	w.dialogQuery.Set("")
+	w.dialogErr.Set("")
+	w.dialogOpen.Set(true)
+}
+
+func (w *window) openPlanDialog() {
+	if w.win == nil {
+		w.openDialog(dialogPlan)
+		return
+	}
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent: w.win,
+			Title:  "Open Markdown Plan",
+		})
+		if err != nil || len(paths) == 0 {
+			return
+		}
+		w.postUI(func() {
+			w.setSource(source{kind: sourcePlan, ref: paths[0]})
+		})
 	}()
 }
 
-func (w *window) focusFilter() {
-	w.sidebarShown = true
-	w.tab = 0
-	w.filterFocus = true
-}
-
-func (w *window) openCurrent() {
-	if w.current >= 0 && w.current < len(w.files) {
-		f := w.files[w.current]
-		w.openInEditor(f.Path, firstLine(f))
-	}
-}
-
-func (w *window) copyComments() {
-	md := w.commentsMarkdown()
-	if md == "" {
-		return
-	}
-	if w.win != nil {
-		mygo.Clipboard.WriteText(md)
-	}
-	w.copied = md
-	w.copiedAt = w.now
-}
-
-// palette shows the command bar while it is open.
-func (w *window) palette(c *ui.Context) {
-	if !w.paletteOpen {
-		w.paletteQuery = ""
-		return
-	}
-	t := c.Theme()
-	pal := paletteFor(t)
-	q := strings.TrimSpace(w.paletteQuery)
-	var cmds []command
-	for _, cmd := range w.commands() {
-		if cmd.run != nil && fuzzyMatch(cmd.title, q) {
-			cmds = append(cmds, cmd)
-		}
-	}
-	if w.paletteRow >= len(cmds) {
-		w.paletteRow = len(cmds) - 1
-	}
-	if w.paletteRow < 0 && len(cmds) > 0 {
-		w.paletteRow = 0
-	}
-	run := func(i int) {
-		if i < 0 || i >= len(cmds) {
-			return
-		}
-		w.paletteOpen = false
-		w.paletteQuery = ""
-		cmds[i].run()
-	}
-	ui.DialogBase(c, &w.paletteOpen, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, 0.12)).Justify(ui.Start).Padding(120, 0, 0, 0)
-		panel.Width(560).MaxHeight(440).Radius(16).Background(pal.headerBg).Border(1, pal.cardBorder).
-			Shadow(0, 20, 60, 0, ui.RGBA(0, 0, 0, 0.28)).Clip().Label("Command bar")
-		ui.Row(c).Padding(10, 14).Gap(10).BorderWidth(0, 0, 1, 0).BorderColor(pal.cardBorder).Children(func() {
-			ui.Icon(c, iconCommand).FontSize(16).TextColor(t.TextMuted)
-			input := ui.TextInputBase(c, &w.paletteQuery).Placeholder("Type a command…").Label("Command").FontSize(15).Grow(1).AutoFocus()
-			if input.Changed() {
-				w.paletteRow = 0
-			}
-			if input.Shortcut(0, ui.KeyDown) && len(cmds) > 0 {
-				w.paletteRow = (w.paletteRow + 1) % len(cmds)
-				w.paletteList.ScrollIntoView(w.paletteRow)
-			}
-			if input.Shortcut(0, ui.KeyUp) && len(cmds) > 0 {
-				w.paletteRow = (w.paletteRow - 1 + len(cmds)) % len(cmds)
-				w.paletteList.ScrollIntoView(w.paletteRow)
-			}
-			if input.Submitted() {
-				run(w.paletteRow)
-			}
-		})
-		w.paletteList.Key = func(i int) any { return cmds[i].title }
-		ui.List(c, &w.paletteList, len(cmds), func(i int) {
-			cmd := cmds[i]
-			item := ui.Row(c).MinHeight(34).Padding(6, 10).Gap(8).Radius(8).Cursor(ui.CursorPointer)
-			if item.Hovered() && w.paletteMoved(item) {
-				w.paletteRow = i
-			}
-			if i == w.paletteRow {
-				item.Background(t.Accent).TextColor(t.AccentText)
-			}
-			if item.Clicked() {
-				run(i)
-			}
-			item.Children(func() {
-				ui.Text(c, cmd.title).FontSize(13).Shrink(0)
-				if cmd.hint != "" {
-					hint := ui.Text(c, cmd.hint).FontSize(12).SingleLine().Shrink(1).MinWidth(0)
-					if i != w.paletteRow {
-						hint.TextColor(t.TextMuted)
-					} else {
-						hint.Opacity(0.8)
-					}
+func (w *window) sourceDialog() {
+	ui.Dialog(w.dialogOpen, func(panel ui.Element) {
+		panel.Style(s.Width(460), s.Padding(18), s.Gap(12), s.Radius(12),
+			s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border)).Children(func() {
+			ui.Text(func() string {
+				switch w.dialogKindSig.Get() {
+				case dialogCommit:
+					return "Open Commit"
+				case dialogBranch:
+					return "Compare with Branch"
+				case dialogRange:
+					return "Open Commit Range"
+				case dialogPull:
+					return "Open Pull Request"
+				case dialogMerge:
+					return "Open Merge Request"
+				case dialogPlan:
+					return "Open Plan File"
 				}
-				ui.Spacer(c)
-				if cmd.keys != "" {
-					k := ui.Text(c, cmd.keys).FontSize(11).Padding(2, 6).Radius(5).Shrink(0)
-					if i == w.paletteRow {
-						k.Background(ui.RGBA(255, 255, 255, 0.2))
-					} else {
-						k.Background(pal.pill).TextColor(t.TextMuted)
-					}
-				}
-			})
-		}).Padding(6).MaxHeight(380).Children(func() {
-			if len(cmds) == 0 {
-				ui.Text(c, "No matching commands").FontSize(13).TextColor(t.TextMuted).Padding(12)
-			}
-		})
-	})
-	if !w.paletteOpen {
-		w.paletteQuery = ""
-	}
-}
+				return ""
+			}).Style(s.FontSize(15), s.FontWeight(s.Bold))
 
-// paletteMoved reports whether the pointer moved over an item, so that a
-// list scrolled under a still pointer keeps the row the keys chose.
-func (w *window) paletteMoved(e ui.Element) bool {
-	x, y, over := e.PointerPosition()
-	if !over {
-		return false
-	}
-	moved := x != w.palettePointer[0] || y != w.palettePointer[1]
-	w.palettePointer = [2]float32{x, y}
-	return moved
-}
-
-// dialogKind is what the open dialog asks for.
-type dialogKind uint8
-
-const (
-	dialogNone dialogKind = iota
-	dialogCommit
-	dialogBranch
-	dialogPull
-)
-
-func (w *window) openDialog(k dialogKind) {
-	w.dialog = k
-	w.dialogOpen = true
-	w.dialogValue = ""
-	w.dialogErr = ""
-}
-
-// sourceDialog asks for a commit or a branch to review.
-func (w *window) sourceDialog(c *ui.Context) {
-	t := c.Theme()
-	if w.dialog == dialogNone {
-		return
-	}
-	title, desc, label, placeholder := "Open Commit", "Review a commit by SHA or revision, such as HEAD~1.", "Commit", "HEAD~1 or a commit SHA"
-	switch w.dialog {
-	case dialogBranch:
-		title, desc, label, placeholder = "Open Branch", "Compare the current working tree with a branch.", "Branch name", "main"
-	case dialogPull:
-		title, desc, label, placeholder = "Open Pull Request", "Review a pull request of this repository on GitHub, open or not.", "Pull request", "123, owner/repo#123 or its URL"
-	}
-	open := func() {
-		v := strings.TrimSpace(w.dialogValue)
-		if v == "" {
-			w.dialogErr = "Enter a " + strings.ToLower(label) + "."
-			return
-		}
-		if w.dialogBusy {
-			return
-		}
-		// git answers off the main thread.
-		kind := w.dialog
-		w.dialogBusy = true
-		w.background(func() {
-			var hash string
-			var err error
-			if kind == dialogPull {
-				hash, err = resolvePull(w.repo, v)
-			} else {
-				hash, err = w.repo.Resolve(v)
-			}
-			w.update(func() {
-				w.dialogBusy = false
-				if !w.dialogOpen || w.dialog != kind {
+			submit := func() {
+				q := strings.TrimSpace(w.dialogQuery.Peek())
+				if q == "" {
 					return
 				}
-				switch {
-				case err != nil && kind == dialogBranch:
-					w.dialogErr = "Branch \"" + v + "\" does not exist in this repository."
-				case err != nil:
-					w.dialogErr = err.Error()
-				case kind == dialogPull:
-					w.dialogOpen = false
-					w.setSource(source{kind: sourcePull, ref: hash})
-				case kind == dialogCommit:
-					w.dialogOpen = false
+				switch w.dialogKindSig.Peek() {
+				case dialogCommit:
+					if w.repo == nil {
+						return
+					}
+					hash, err := w.repo.Resolve(q)
+					if err != nil {
+						w.dialogErr.Set(err.Error())
+						return
+					}
+					w.dialogOpen.Set(false)
 					w.setSource(source{kind: sourceCommit, ref: hash})
-				default:
-					w.dialogOpen = false
-					w.setSource(source{kind: sourceBranch, ref: v})
+				case dialogBranch:
+					if w.repo == nil {
+						return
+					}
+					if _, err := w.repo.Resolve(q); err != nil {
+						w.dialogErr.Set(err.Error())
+						return
+					}
+					w.dialogOpen.Set(false)
+					w.setSource(source{kind: sourceBranch, ref: q})
+				case dialogRange:
+					if _, _, _, ok := git.ParseRange(q); !ok {
+						w.dialogErr.Set("Use a..b or a...b format, e.g. main..HEAD")
+						return
+					}
+					w.dialogOpen.Set(false)
+					w.setSource(source{kind: sourceRange, ref: q})
+				case dialogPull:
+					if w.repo == nil {
+						return
+					}
+					ref, err := resolvePull(w.repo, q)
+					if err != nil {
+						w.dialogErr.Set(err.Error())
+						return
+					}
+					w.dialogOpen.Set(false)
+					w.setSource(source{kind: sourcePull, ref: ref})
+				case dialogMerge:
+					if w.repo == nil {
+						return
+					}
+					ref, err := resolveMergeRequest(w.repo, q)
+					if err != nil {
+						w.dialogErr.Set(err.Error())
+						return
+					}
+					w.dialogOpen.Set(false)
+					w.setSource(source{kind: sourceMergeRequest, ref: ref})
+				case dialogPlan:
+					p := q
+					if !filepath.IsAbs(p) && w.repo != nil {
+						p = filepath.Join(w.repo.Root, p)
+					}
+					w.dialogOpen.Set(false)
+					w.setSource(source{kind: sourcePlan, ref: p})
 				}
-			})
-		})
-	}
-	ui.Modal(c, &w.dialogOpen, func() {
-		ui.Column(c).Width(420).Gap(14).Children(func() {
-			ui.Column(c).Gap(4).Children(func() {
-				ui.Text(c, title).FontSize(16).Bold()
-				ui.Text(c, desc).FontSize(13).TextColor(t.TextMuted)
-			})
-			ui.Field(c, label, func() {
-				if ui.TextInput(c, &w.dialogValue).Placeholder(placeholder).Font(w.codeFont()).AutoFocus().Submitted() {
-					open()
-				}
-			}).Error(w.dialogErr)
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, "Cancel").Clicked() {
-					w.dialogOpen = false
-				}
-				label := "Open"
-				if w.dialogBusy {
-					label = "Opening…"
-				}
-				if ui.PrimaryButton(c, label).Disabled(w.dialogBusy).Clicked() {
-					open()
-				}
+			}
+
+			ui.TextInput(w.dialogQuery).
+				Placeholder(func() string {
+					switch w.dialogKindSig.Get() {
+					case dialogCommit:
+						return "HEAD~1 or commit hash"
+					case dialogBranch:
+						return "main"
+					case dialogRange:
+						return "main..HEAD or v1.0...HEAD"
+					case dialogPull:
+						return "123, owner/repo#123, or PR URL"
+					case dialogMerge:
+						return "!23, group/repo!23, or MR URL"
+					case dialogPlan:
+						return "path/to/plan.md"
+					}
+					return ""
+				}).
+				OnSubmit(submit).
+				AutoFocus().
+				Style(s.Width(s.Fill))
+
+			ui.Show(func() bool { return w.dialogErr.Get() != "" }, func() {
+				ui.Text(w.dialogErr).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
+			}, nil)
+
+			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+				ui.Button("Cancel").OnClick(func() { w.dialogOpen.Set(false) })
+				ui.PrimaryButton("Open").OnClick(submit)
 			})
 		})
 	})
-	if !w.dialogOpen {
-		w.dialog = dialogNone
-	}
 }
 
-// shortcutsHelp lists the keyboard shortcuts.
-func (w *window) shortcutsHelp(c *ui.Context) {
-	t := c.Theme()
-	groups := []struct {
-		title string
-		keys  [][2]string
-	}{
-		{"Navigation", [][2]string{{"Command bar", "⌘K"}, {"Filter files", "⌘P"}, {"Next hunk", "J"}, {"Previous hunk", "K"},
-			{"Next AI note", "N"}, {"Previous AI note", "⇧N"},
-			{"Toggle sidebar", "⌘⇧B"}, {"Toggle word wrap", "⌥Z"}, {"Open file in editor", "⌘⇧O"}, {"Refresh changes", "⌘R"}}},
-		{"Search", [][2]string{{"Find in diffs", "⌘F"}, {"Next match", "↩"}, {"Previous match", "⇧↩"}, {"Close search", "Esc"}}},
-		{"Comments", [][2]string{{"Comment on a line", "Click"}, {"Comment on the hunk", "↩"}, {"Add comment", "⌘↩"}, {"Discard comment", "Esc"}}},
-		{"Pull requests", [][2]string{{"Pull requests", "⌘3"}, {"Review with AI", "⌘⇧I"}, {"Add to your review", "⌘↩"}, {"Reply", "⌘↩"}}},
-		{"Code", [][2]string{{"Bigger text", "⌘+"}, {"Smaller text", "⌘-"}, {"Actual size", "⌘0"}}},
-	}
-	ui.Modal(c, &w.help, func() {
-		ui.Column(c).Width(620).Gap(16).Children(func() {
-			ui.Row(c).Children(func() {
-				ui.Text(c, "Keyboard Shortcuts").FontSize(15).Bold().Grow(1)
-				if ui.Button(c, "Done").Clicked() {
-					w.help = false
-				}
-			})
-			ui.Grid(c).Columns(2).GapX(28).GapY(14).Children(func() {
-				for _, g := range groups {
-					ui.Column(c).Gap(4).Children(func() {
-						ui.Text(c, strings.ToUpper(g.title)).FontSize(11).FontWeight(600).LetterSpacing(0.6).TextColor(t.TextMuted)
-						for _, k := range g.keys {
-							ui.Row(c).MinHeight(26).Children(func() {
-								ui.Text(c, k[0]).FontSize(13).Grow(1)
-								ui.Text(c, k[1]).FontSize(11).Padding(2, 6).Radius(5).Background(paletteFor(t).pill)
-							})
-						}
-					})
-				}
-			})
-		})
-	})
-}
-
-// showPulls shows the pull requests in the sidebar.
-func (w *window) showPulls() {
-	if !w.gh.ok() {
-		w.openDialog(dialogPull)
-		return
-	}
-	w.tab, w.sidebarShown = 2, true
-}
-
-// openSubmit opens the dialog submitting the review of the pull request
-// shown.
-func (w *window) openSubmit() {
-	if p := w.pr; p != nil && p.canWrite() {
-		p.submitOpen = true
-		p.submitErr = ""
-		if p.submitEvent == "" {
-			p.submitEvent = github.VerdictComment
-		}
-	}
-}
-
-func (w *window) openPullOnGitHub() {
-	if w.pr != nil && w.pr.meta != nil && w.win != nil {
-		mygo.Shell.OpenExternal(w.pr.meta.HTMLURL)
-	}
-}
-
-// agentHint names the agent that reviews, and the model chosen.
-func (w *window) agentHint() string {
-	a, ok := agent.ByName(w.settings.AIAgent)
-	if !ok {
-		return "Claude Code, Codex, OpenCode or Pi"
-	}
-	if w.settings.AIModel != "" {
-		return a.Label + " · " + w.settings.AIModel
-	}
-	return a.Label
-}
+var (
+	_ = fmt.Sprint
+	_ = github.Repo{}
+	_ = gitlab.Repo{}
+)

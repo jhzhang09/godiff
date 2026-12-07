@@ -6,71 +6,89 @@ import (
 	"strings"
 
 	"github.com/egoist/godiff/internal/diff"
-)
-
-// side is the side of a diff a comment is on.
-type side uint8
-
-const (
-	sideNew side = iota
-	sideOld
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 )
 
 // comment is a review comment on a line, or a range of lines of one side,
 // anchored on its last line.
 type comment struct {
-	id         int
-	path       string
-	side       side
-	start      int // the first line of the range
-	line       int // the last line, where it shows
-	text       string
-	focus      bool // takes the focus as it is built
-	wasFocused bool
-	// posting is set while the comment goes to GitHub, postErr when it
-	// could not.
-	posting bool
-	postErr string
+	id      int
+	path    string
+	side    side
+	start   int // 1-based first line
+	line    int // 1-based last line
+	text    string
+	textSig *ui.Signal[string]
+	posting *ui.Signal[bool]
+	postErr *ui.Signal[string]
 }
 
-func (c *comment) pending() bool { return strings.TrimSpace(c.text) != "" }
+func (c *comment) ensureSignals() {
+	if c.textSig == nil {
+		c.textSig = ui.NewSignal(c.text)
+	}
+	if c.posting == nil {
+		c.posting = ui.NewSignal(false)
+	}
+	if c.postErr == nil {
+		c.postErr = ui.NewSignal("")
+	}
+}
 
-// label is "New line 12", "Old lines 3-5".
+func (c *comment) currentText() string {
+	if c.textSig != nil {
+		return c.textSig.Peek()
+	}
+	return c.text
+}
+
+func (c *comment) pending() bool { return strings.TrimSpace(c.currentText()) != "" }
+
 func (c *comment) label() string {
-	s := "New"
+	sd := "New"
 	if c.side == sideOld {
-		s = "Old"
+		sd = "Old"
 	}
 	if c.start != 0 && c.start != c.line {
-		return fmt.Sprintf("%s lines %d-%d", s, min(c.start, c.line), max(c.start, c.line))
+		return fmt.Sprintf("%s lines %d-%d", sd, min(c.start, c.line), max(c.start, c.line))
 	}
-	return fmt.Sprintf("%s line %d", s, c.line)
+	return fmt.Sprintf("%s line %d", sd, c.line)
 }
 
 var commentIDs int
 
-// addComment starts a comment on lines start…line of a side of a file,
-// or focuses the empty draft already there.
 func (w *window) addComment(path string, sd side, start, line int) {
 	for _, c := range w.comments {
 		if c.path == path && c.side == sd && c.line == line && !c.pending() {
-			c.focus = true
 			return
 		}
 	}
-	// An empty draft elsewhere moves here rather than stay behind.
+	// An empty draft elsewhere moves here rather than staying behind.
 	w.comments = slices.DeleteFunc(w.comments, func(c *comment) bool { return !c.pending() })
 	commentIDs++
-	w.comments = append(w.comments, &comment{id: commentIDs, path: path, side: sd, start: start, line: line, focus: true})
-	w.rowsDirty = true
+	cm := &comment{
+		id:      commentIDs,
+		path:    path,
+		side:    sd,
+		start:   start,
+		line:    line,
+		textSig: ui.NewSignal(""),
+		posting: ui.NewSignal(false),
+		postErr: ui.NewSignal(""),
+	}
+	w.comments = append(w.comments, cm)
+	w.commentsSig.Set(slices.Clone(w.comments))
+	w.syncFileAnnotations(path)
 }
 
 func (w *window) deleteComment(c *comment) {
+	path := c.path
 	w.comments = slices.DeleteFunc(w.comments, func(o *comment) bool { return o == c })
-	w.rowsDirty = true
+	w.commentsSig.Set(slices.Clone(w.comments))
+	w.syncFileAnnotations(path)
 }
 
-// pendingComments counts the comments with text.
 func (w *window) pendingComments() int {
 	n := 0
 	for _, c := range w.comments {
@@ -81,13 +99,82 @@ func (w *window) pendingComments() int {
 	return n
 }
 
-// pruneComments drops the empty drafts of files gone from the review.
 func (w *window) pruneComments() {
 	paths := map[string]bool{}
 	for _, f := range w.files {
 		paths[f.Path] = true
 	}
 	w.comments = slices.DeleteFunc(w.comments, func(c *comment) bool { return !paths[c.path] && !c.pending() })
+	w.commentsSig.Set(slices.Clone(w.comments))
+}
+
+func (w *window) copyComments() {
+	md := w.commentsMarkdown()
+	if md == "" {
+		return
+	}
+	if c := ui.Current(); c != nil {
+		c.WriteClipboard(md)
+		c.Toast(fmt.Sprintf("Copied %s as Markdown", plural(w.pendingComments(), "comment")))
+	}
+}
+
+func (w *window) commentCard(cm *comment, f *fileState) {
+	cm.ensureSignals()
+	c := ui.Current()
+	pal := paletteFor(c.Theme())
+	ui.Column().Style(s.Padding(10, 12), s.Gap(6), s.Radius(8),
+		s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
+		ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+			ui.Text(cm.label()).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted), s.Grow(1))
+			if w.source.kind == sourcePull || w.source.kind == sourceMergeRequest {
+				ui.Button("Post").Disabled(cm.posting).OnClick(func() {
+					cm.text = cm.textSig.Peek()
+					if w.source.kind == sourcePull {
+						w.postReviewComment(cm)
+					} else {
+						w.postMRComment(cm)
+					}
+				})
+			}
+			ui.Button("Discard").OnClick(func() {
+				if cm.pending() {
+					w.discardComment.Set(cm)
+					w.discardOpen.Set(true)
+				} else {
+					w.deleteComment(cm)
+				}
+			})
+		})
+		inp := ui.TextInput(cm.textSig).Placeholder("Write a review comment…").
+			OnChange(func() {
+				cm.text = cm.textSig.Peek()
+			})
+		inp.Multiline(true).
+			AutoFocus().
+			Style(s.Width(s.Fill), s.MinHeight(54))
+		ui.Shortcut(ui.Cmd, ui.KeyEnter, func() {
+			cm.text = cm.textSig.Peek()
+			if !cm.pending() {
+				return
+			}
+			if w.source.kind == sourcePull {
+				w.postReviewComment(cm)
+			} else if w.source.kind == sourceMergeRequest {
+				w.postMRComment(cm)
+			} else if c != nil {
+				c.Toast("Comment saved")
+			}
+		})
+		ui.Shortcut(0, ui.KeyEscape, func() {
+			if !cm.pending() {
+				w.deleteComment(cm)
+			}
+		})
+		ui.Show(func() bool { return cm.postErr.Get() != "" }, func() {
+			ui.Text(cm.postErr).Style(s.FontSize(11), s.TextColor(pal.delText))
+		}, nil)
+	})
 }
 
 // commentsMarkdown writes the pending comments as Markdown, each with the
@@ -101,6 +188,7 @@ func (w *window) commentsMarkdown() string {
 	}
 	var list []*comment
 	for _, c := range w.comments {
+		c.text = c.currentText()
 		if c.pending() {
 			list = append(list, c)
 		}
@@ -158,6 +246,45 @@ func indent3(s string) string {
 	return strings.Join(lines, "\n")
 }
 
+func (f *fileState) canExpand() bool {
+	return len(f.oldLines) > 0 && len(f.newLines) > 0 && !f.Binary && !f.Directory && !f.TooLarge
+}
+
+type lineGap struct {
+	oldStart, newStart int
+	count              int
+}
+
+func (f *fileState) gapBefore(i int) lineGap {
+	oldPrev, newPrev := 1, 1
+	if i > 0 && i-1 < len(f.Hunks) {
+		h := f.Hunks[i-1]
+		oldPrev = h.OldStart + h.OldLines
+		newPrev = h.NewStart + h.NewLines
+	}
+	oldNext, newNext := len(f.oldLines)+1, len(f.newLines)+1
+	if i < len(f.Hunks) {
+		h := f.Hunks[i]
+		oldNext = h.OldStart
+		newNext = h.NewStart
+	}
+	c := min(oldNext-oldPrev, newNext-newPrev)
+	if c < 0 {
+		c = 0
+	}
+	return lineGap{oldStart: oldPrev, newStart: newPrev, count: c}
+}
+
+func (f *fileState) contextText(oldLine, newLine int32) string {
+	if newLine > 0 && int(newLine) <= len(f.newLines) {
+		return f.newLines[newLine-1]
+	}
+	if oldLine > 0 && int(oldLine) <= len(f.oldLines) {
+		return f.oldLines[oldLine-1]
+	}
+	return ""
+}
+
 // commentContext returns the hunk header and the lines around a comment,
 // three on either side, as a diff.
 func commentContext(f *fileState, c *comment) string {
@@ -167,7 +294,6 @@ func commentContext(f *fileState, c *comment) string {
 		text     string
 	}
 	for _, h := range f.Hunks {
-		// Deletions before additions within each change, as diffs read.
 		var rows []ctxRow
 		for i := 0; i < len(h.Lines); {
 			l := h.Lines[i]
@@ -234,8 +360,6 @@ func commentContext(f *fileState, c *comment) string {
 	return gapContext(f, c)
 }
 
-// gapContext returns the lines around a comment on an unchanged line
-// outside the hunks, one the user expanded, from the file's contents.
 func gapContext(f *fileState, c *comment) string {
 	if !f.canExpand() {
 		return ""
@@ -254,8 +378,8 @@ func gapContext(f *fileState, c *comment) string {
 		var b strings.Builder
 		fmt.Fprintf(&b, "@@ -%d,%d +%d,%d @@", g.oldStart+lo, hi-lo, g.newStart+lo, hi-lo)
 		for j := lo; j < hi; j++ {
-			old, new := g.oldStart+j, g.newStart+j
-			fmt.Fprintf(&b, "\n %4s | %s", fmt.Sprintf("%d/%d", old, new), f.contextText(int32(old), int32(new)))
+			old, nw := g.oldStart+j, g.newStart+j
+			fmt.Fprintf(&b, "\n %4s | %s", fmt.Sprintf("%d/%d", old, nw), f.contextText(int32(old), int32(nw)))
 		}
 		return b.String()
 	}

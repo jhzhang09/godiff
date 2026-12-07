@@ -324,7 +324,7 @@ func (r *Repo) markConflicts(files []*diff.File) {
 // StatusSignature returns a value that changes when the work tree's
 // changes do, cheaply, to notice edits made outside the app.
 func (r *Repo) StatusSignature() string {
-	out, err := r.Git("-c", "core.quotePath=false", "status", "--porcelain=v2", "--branch", "-z", "-uall")
+	out, err := r.Git("--no-optional-locks", "-c", "core.quotePath=false", "status", "--porcelain=v2", "--branch", "-z", "-uall")
 	if err != nil {
 		return "error:" + err.Error()
 	}
@@ -484,6 +484,139 @@ func (r *Repo) Compare(base string, opts Options) ([]*diff.File, string, error) 
 	r.markGenerated(files, "")
 	SortFiles(files)
 	return files, mb, nil
+}
+
+// ParseRange splits a..b or a...b into its base and head revisions.
+// Empty sides default to HEAD.
+func ParseRange(spec string) (base, head string, threeDot, ok bool) {
+	spec = strings.TrimSpace(spec)
+	if idx := strings.Index(spec, "..."); idx >= 0 {
+		base = spec[:idx]
+		head = spec[idx+3:]
+		threeDot = true
+		ok = true
+	} else if idx := strings.Index(spec, ".."); idx >= 0 {
+		base = spec[:idx]
+		head = spec[idx+2:]
+		ok = true
+	}
+	if !ok {
+		return "", "", false, false
+	}
+	if base == "" {
+		base = "HEAD"
+	}
+	if head == "" {
+		head = "HEAD"
+	}
+	if strings.Contains(base, "..") || strings.Contains(head, "..") {
+		return "", "", false, false
+	}
+	return base, head, threeDot, true
+}
+
+// RangeDiff returns the changes of a..b (direct) or a...b (merge-base),
+// along with the resolved old and new revisions.
+func (r *Repo) RangeDiff(spec string, opts Options) ([]*diff.File, string, string, error) {
+	baseSpec, headSpec, threeDot, ok := ParseRange(spec)
+	if !ok {
+		return nil, "", "", fmt.Errorf("invalid range %q", spec)
+	}
+	baseHash, err := r.Resolve(baseSpec)
+	if err != nil {
+		return nil, "", "", err
+	}
+	headHash, err := r.Resolve(headSpec)
+	if err != nil {
+		return nil, "", "", err
+	}
+	oldRev := baseHash
+	if threeDot {
+		mb, err := r.MergeBase(baseHash, headHash)
+		if err != nil {
+			return nil, "", "", fmt.Errorf("no common ancestor of %s and %s", shortRev(baseHash), shortRev(headHash))
+		}
+		oldRev = mb
+	}
+	args := append(diffArgs(opts), oldRev, headHash, "--")
+	out, err := r.Git(args...)
+	if err != nil {
+		return nil, "", "", err
+	}
+	files := diff.Parse(out)
+	r.markGenerated(files, headHash)
+	SortFiles(files)
+	return files, oldRev, headHash, nil
+}
+
+// WorkingTreeSplit returns staged changes (index vs HEAD) and unstaged
+// changes (worktree vs index, plus untracked files) as separate entries.
+func (r *Repo) WorkingTreeSplit(opts Options) ([]*diff.File, error) {
+	base := "HEAD"
+	if !r.HasHead() {
+		base = EmptyTree
+	}
+	stagedArgs := append(diffArgs(opts), "--cached", base, "--")
+	stagedOut, err := r.Git(stagedArgs...)
+	if err != nil {
+		return nil, err
+	}
+	staged := diff.Parse(stagedOut)
+	for _, f := range staged {
+		f.Section = diff.SectionStaged
+		f.Fingerprint = "staged:" + f.Fingerprint
+	}
+	r.markGenerated(staged, "")
+	SortFiles(staged)
+
+	unstagedArgs := append(diffArgs(opts), "--")
+	unstagedOut, err := r.Git(unstagedArgs...)
+	if err != nil {
+		return nil, err
+	}
+	unstaged := diff.Parse(unstagedOut)
+	untracked, err := r.untrackedFiles()
+	if err != nil {
+		return nil, err
+	}
+	unstaged = append(unstaged, untracked...)
+	for _, f := range unstaged {
+		f.Section = diff.SectionUnstaged
+		f.Fingerprint = "unstaged:" + f.Fingerprint
+	}
+	r.markConflicts(unstaged)
+	r.markGenerated(unstaged, "")
+	SortFiles(unstaged)
+
+	return append(staged, unstaged...), nil
+}
+
+// StageFile stages a working-tree file (including deletions and untracked files).
+func (r *Repo) StageFile(path string) error {
+	_, err := r.Git("--literal-pathspecs", "add", "-A", "--", path)
+	return err
+}
+
+// UnstageFile removes a file's changes from the index without touching the worktree.
+func (r *Repo) UnstageFile(path string) error {
+	if !r.HasHead() {
+		_, err := r.Git("--literal-pathspecs", "rm", "--cached", "-f", "--", path)
+		return err
+	}
+	_, err := r.Git("--literal-pathspecs", "reset", "-q", "HEAD", "--", path)
+	return err
+}
+
+// StagePatch applies a unified diff patch to the index.
+func (r *Repo) StagePatch(patch string) error {
+	_, err := run(context.Background(), r.Root, strings.NewReader(patch), "apply", "--cached", "--unidiff-zero", "-")
+	return err
+}
+
+// UnstagePatch reverses a unified diff patch from the index.
+func (r *Repo) UnstagePatch(patch string) error {
+	_, err := run(context.Background(), r.Root, strings.NewReader(patch), "apply", "--cached", "-R", "--unidiff-zero", "-")
+	return err
 }
 
 // CommitChanges commits the files at paths, staged from the work tree as

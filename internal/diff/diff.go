@@ -73,11 +73,22 @@ type Hunk struct {
 	Lines   []Line
 }
 
+// Section identifies whether a working-tree change is staged or unstaged
+// when the working tree is shown split.
+type Section uint8
+
+const (
+	SectionAll Section = iota
+	SectionStaged
+	SectionUnstaged
+)
+
 // File is a changed file.
 type File struct {
 	Path    string
 	OldPath string // the path before a rename or a copy, else Path
 	Status  Status
+	Section Section
 	Binary  bool
 	// Mode change, as "100644 → 100755", if any.
 	ModeChange string

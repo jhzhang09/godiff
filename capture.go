@@ -66,26 +66,18 @@ func (w *window) debugSetup(setup string) {
 	}
 	switch setup {
 	case "unified":
-		w.settings.DiffStyle = "unified"
-		w.rowsDirty = true
+		cfg.Update(func(s *Settings) { s.DiffStyle = "unified" })
 	case "history":
-		w.tab = 1
+		w.tab.Set(1)
 	case "commit":
 		w.toggleCommit()
 	case "palette":
-		w.paletteOpen = true
+		w.cmdState.Open.Set(true)
 	case "find":
-		w.finding = true
-		w.query = "grip"
-	case "comment":
-		w.nextHunk(1)
-		w.commentOnSelection()
-		for _, c := range w.comments {
-			c.text = "Should the grip be wider on vertical splits too?"
-		}
+		w.finding.Set(true)
+		w.query.Set("grip")
 	case "wrap":
-		w.settings.WordWrap = true
-		w.rowsDirty = true
+		cfg.Update(func(s *Settings) { s.WordWrap = true })
 	case "pulls":
 		w.showPulls()
 	case "ai":

@@ -2,9 +2,36 @@ package main
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"testing"
 )
+
+func TestConfigDirEnv(t *testing.T) {
+	t.Setenv("GODIFF_CONFIG_DIR", "/tmp/custom-godiff")
+	t.Setenv("XDG_CONFIG_HOME", "/tmp/xdg")
+	if got := configDir(); got != "/tmp/custom-godiff" {
+		t.Fatalf("GODIFF_CONFIG_DIR: got %q", got)
+	}
+
+	t.Setenv("GODIFF_CONFIG_DIR", "")
+	if got := configDir(); got != filepath.Join("/tmp/xdg", "godiff") {
+		t.Fatalf("XDG_CONFIG_HOME: got %q", got)
+	}
+}
+
+func TestSettingsNormalize(t *testing.T) {
+	s := defaultSettings()
+	s.GitlabToken = "  glpat-123  "
+	s.DiffSplitPercent = 150
+	s.normalize()
+	if s.GitlabToken != "glpat-123" {
+		t.Fatalf("GitlabToken = %q", s.GitlabToken)
+	}
+	if s.DiffSplitPercent != 0 {
+		t.Fatalf("DiffSplitPercent = %v", s.DiffSplitPercent)
+	}
+}
 
 func TestRecent(t *testing.T) {
 	s := &store{}

@@ -3,783 +3,919 @@ package main
 import (
 	"fmt"
 	"math"
+	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/egoist/godiff/internal/diff"
-	"github.com/egoist/godiff/internal/highlight"
+	"github.com/egoist/godiff/internal/git"
+	"github.com/egoist/godiff/internal/github"
+	"github.com/egoist/godiff/internal/gitlab"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
+	"github.com/egoist/mygo/ui/markdown"
 )
 
-// cardRadius rounds the corners of the files' cards.
-const cardRadius = 10
-
-// codeFont is the family of the code.
 func (w *window) codeFont() string {
-	if w.settings.CodeFontFamily != "" {
-		return w.settings.CodeFontFamily + ", monospace"
+	st := w.settingsSnapshot()
+	if st.CodeFontFamily != "" {
+		return st.CodeFontFamily + ", monospace"
 	}
 	return "SF Mono, Menlo, monospace"
 }
 
-func (w *window) codeSize() float32 { return float32(w.settings.CodeFontSize) }
+func (w *window) codeSize() float32 { return float32(w.settingsSnapshot().CodeFontSize) }
 
-// lineHeight is the height of a line of code: 20 at 13.
-func (w *window) lineHeight() float32 {
-	return float32(math.Round(float64(w.codeSize()) * 20 / 13))
-}
-
-// charWidth is the width of a column of code.
-func (w *window) charWidth(c *ui.Context) float32 {
-	key := fmt.Sprint(w.codeFont(), w.codeSize())
-	if w.charKey != key {
-		width, _ := c.MeasureText(0, ui.Span{Text: strings.Repeat("0", 20), Font: w.codeFont(), Size: w.codeSize()})
-		w.charW, w.charKey = width/20, key
-	}
-	return w.charW
-}
-
-// fileMetrics are the widths a file's rows share: of its line numbers,
-// and how far its lines go.
-type fileMetrics struct {
-	digits  int
-	maxCols int
-}
-
-func (f *fileState) metrics() fileMetrics {
-	if f.metricsDone {
-		return f.metric
-	}
-	maxNum, maxCols := 0, 0
-	for _, h := range f.Hunks {
-		maxNum = max(maxNum, h.OldStart+h.OldLines, h.NewStart+h.NewLines)
-		for _, l := range h.Lines {
-			maxCols = max(maxCols, columns(l.Text))
-		}
-	}
-	maxNum = max(maxNum, len(f.oldLines), len(f.newLines))
-	if f.canExpand() {
-		for _, l := range f.newLines {
-			maxCols = max(maxCols, columns(l))
-		}
-		for _, l := range f.oldLines {
-			maxCols = max(maxCols, columns(l))
-		}
-	}
-	f.metric = fileMetrics{digits: max(len(fmt.Sprint(maxNum)), 2), maxCols: maxCols}
-	f.metricsDone = f.loaded
-	return f.metric
-}
-
-// diffList shows the files' cards, building the rows in view only.
-func (w *window) diffList(c *ui.Context) {
-	t := c.Theme()
-	pal := paletteFor(t)
-	if w.rowsDirty {
-		w.updateMatches()
-		w.buildRows()
-	}
-	ui.List(c, &w.list, len(w.rows), func(i int) { w.diffRow(c, pal, i, w.list.FocusWithin(c)) }).
-		Grow(1).Padding(0, 12, 24).Background(pal.appBg).Label("Changes")
-
-	// The file at the top follows the scrolling, and the tree with it.
-	first, _ := w.list.Visible()
-	for first >= 0 && first < len(w.rows) && w.rows[first].banner() {
-		first++
-	}
-	if first >= 0 && first < len(w.rows) {
-		file := int(w.rows[first].file)
-		if file != w.current && time.Since(w.revealedAt) > 1200*time.Millisecond {
-			w.current = file
-			w.selectTreeFile(file)
-		}
-	}
-}
-
-// revealFile scrolls the surface to a file's card.
-func (w *window) revealFile(i int) {
-	if w.rowsDirty {
-		w.buildRows()
-	}
-	for r := range w.rows {
-		if w.rows[r].kind == rowHeader && int(w.rows[r].file) == i {
-			w.list.ScrollTo(r, ui.Start)
-			break
-		}
-	}
-	w.current = i
-	w.revealedAt = time.Now()
-}
-
-func (w *window) diffRow(c *ui.Context, pal *palette, i int, focused bool) {
-	r := &w.rows[i]
-	switch r.kind {
-	case rowCommit:
-		w.commitMessage(c, pal).Margin(12, 0, 0)
-		return
-	case rowPull:
-		w.pullHeader(c, pal).Margin(12, 0, 0)
-		return
-	case rowSummary:
-		w.summaryCard(c, pal).Margin(12, 0, 0)
-		return
-	case rowGroup:
-		w.groupRow(c, pal, int(r.gap))
+func (w *window) ensureFileBuffers(f *fileState) {
+	if f.oldBuf != nil && f.newBuf != nil {
 		return
 	}
-	f := w.files[r.file]
-	switch r.kind {
-	case rowThread:
-		w.threadRow(c, pal, f, r.thread)
-	case rowAINote:
-		w.noteRow(c, pal, r.note)
-	case rowHeader:
-		w.fileHeader(c, pal, int(r.file), f, focused)
-	case rowNote:
-		w.card(c, pal).Padding(10, 16).Background(pal.gapBg).Children(func() {
-			ui.Text(c, w.fileNote(f)).FontSize(12).TextColor(pal.gapText)
-		})
-	case rowGap:
-		w.gapRow(c, pal, f, r)
-	case rowImage:
-		w.imageRow(c, pal, f)
-	case rowLine:
-		w.lineRow(c, pal, f, r)
-	case rowComment:
-		w.commentRow(c, pal, f, r.comment)
-	case rowEnd:
-		if f.collapsed && !w.forceOpen(int(r.file)) {
-			ui.Box(c).Height(0)
-			return
-		}
-		ui.Box(c).Height(4).Background(pal.codeBg).
-			BorderWidth(0, 1, 1, 1).BorderColor(pal.cardBorder).Radius(0, 0, cardRadius, cardRadius)
+	sample := f.newText
+	if sample == "" {
+		sample = f.oldText
 	}
+	lang := editor.LanguageForText(f.Path, sample)
+	f.oldBuf = editor.NewBuffer(f.oldText)
+	f.newBuf = editor.NewBuffer(f.newText)
+	f.oldBuf.SetLanguage(lang)
+	f.newBuf.SetLanguage(lang)
 }
 
-// card is a row inside a file's card, between its sides.
-func (w *window) card(c *ui.Context, pal *palette) ui.Element {
-	return ui.Row(c).Background(pal.codeBg).BorderWidth(0, 1, 0, 1).BorderColor(pal.cardBorder)
+func (w *window) buildDiffState(f *fileState) *editor.DiffState {
+	if f.Binary || f.Directory || f.TooLarge {
+		return nil
+	}
+	w.ensureFileBuffers(f)
+	st := w.settingsSnapshot()
+	layout := editor.DiffSplit
+	if st.DiffStyle == "unified" || f.oneSided() {
+		layout = editor.DiffUnified
+	}
+	curTheme := ui.LightTheme()
+	if w.ctx != nil {
+		curTheme = w.ctx.Theme()
+	}
+	return w.mountDiffState(f, layout, st, editorThemeFor(curTheme))
 }
 
-// forceOpen reports whether a collapsed file shows its lines anyway, as
-// the files holding matches of the find bar do.
-func (w *window) forceOpen(i int) bool {
-	return w.searching() && w.fileMatches[i]
-}
-
-func (w *window) fileHeader(c *ui.Context, pal *palette, idx int, f *fileState, focused bool) {
-	t := c.Theme()
-	collapsed := f.collapsed && !w.forceOpen(idx)
-	viewed := w.isViewed(f)
-	// The band above the header spaces the cards, and hides the lines
-	// scrolling under it while it is pinned.
-	band := ui.Column(c).Padding(12, 0, 0, 0).Background(pal.appBg)
-	var h ui.Element
-	band.Children(func() {
-		h = ui.Row(c).Height(46).Padding(0, 8, 0, 6).Gap(8).Background(pal.headerBg).Border(1, pal.cardBorder)
-	})
-	if collapsed {
-		h.Radius(cardRadius)
-	} else {
-		h.Radius(cardRadius, cardRadius, 0, 0)
-	}
-	if idx == w.current && focused {
-		h.Border(1, t.Accent.Alpha(0.6))
-	}
-	h.ContextMenu(func(m *ui.Menu) {
-		if m.Item("Open in Editor").Disabled(f.Status == diff.Deleted).Chosen() {
-			w.openInEditor(f.Path, firstLine(f))
-		}
-		if m.Item("Copy Path").Chosen() {
-			c.WriteClipboard(f.Path)
-		}
-		if m.Item("Viewed").Checked(viewed).Chosen() {
-			w.setViewed(f, !viewed)
-		}
-		m.Separator()
-		if m.Item("Collapse All").Chosen() {
-			w.setAllCollapsed(true)
-		}
-		if m.Item("Expand All").Chosen() {
-			w.setAllCollapsed(false)
-		}
-	})
-	h.Children(func() {
-		toggle := ui.ButtonBase(c).Gap(8).Grow(1).Shrink(1).MinWidth(0).Height(46).Label(f.Path).Tooltip(f.Path)
-		if toggle.Clicked() {
-			f.collapsed = !collapsed
-			if !f.collapsed && w.searching() {
-				w.fileMatches[idx] = true
-			}
-			w.rowsDirty = true
-		}
-		toggle.FocusRing(false).Children(func() {
-			chevron := ui.Box(c).Size(26, 26).Radius(13).Center().Shrink(0)
-			if toggle.Hovered() {
-				chevron.Background(pal.hover)
-			}
-			chevron.Children(func() {
-				target := float32(0)
-				if collapsed {
-					target = -90
+func (w *window) mountDiffState(f *fileState, layout editor.DiffLayout, st Settings, theme *editor.Theme) *editor.DiffState {
+	w.ensureFileBuffers(f)
+	editable := w.isFileEditable(f)
+	splitWorking := w.source.kind == sourceWorkingTree && st.SplitStagedUnstaged &&
+		(f.Section == diff.SectionStaged || f.Section == diff.SectionUnstaged)
+	d := &editor.DiffState{
+		Old:             f.oldBuf,
+		New:             f.newBuf,
+		Layout:          layout,
+		SplitPercent:    st.DiffSplitPercent,
+		ExpandUnchanged: st.ExpandUnchanged || f.expandedUnchanged,
+		Editable:        editable,
+		HunkActions:     editable || splitWorking,
+		LineSelection:   true,
+		Wrap:            st.WordWrap,
+		FitContent:      true,
+		NoScrollbars:    true,
+		Font:            editor.Font{Family: w.codeFont(), Size: float32(st.CodeFontSize)},
+		Theme:           theme,
+		ContextLines:    3,
+		ExpansionLines:  100,
+		OnLineSelection: func(r editor.DiffLineRange) {
+			if f.selectedRange != nil {
+				if r.End < r.Start {
+					f.selectedRange.Set(nil)
+				} else {
+					cp := r
+					f.selectedRange.Set(&cp)
 				}
-				ic := ui.Icon(c, iconChevronDown).FontSize(15).TextColor(t.TextMuted)
-				ic.Rotate(ic.Animate("rot", target, 160*time.Millisecond))
-			})
-			pathColor := t.Text
-			if collapsed || viewed {
-				pathColor = t.TextMuted
 			}
-			fileIcon(c, f, 15)
-			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(1).Children(func() {
-				ui.RichText(c,
-					ui.Span{Text: f.Dir(), Color: t.TextMuted},
-					ui.Span{Text: f.Name(), Color: pathColor, Weight: 600},
-				).Font(w.codeFont()).FontSize(13).SingleLine()
-				if f.OldPath != f.Path {
-					ui.Text(c, "from "+f.OldPath).Font(w.codeFont()).FontSize(11).TextColor(t.TextMuted).SingleLine()
+		},
+		OnGutterButton: func(r editor.DiffLineRange) {
+			sd := sideNew
+			if r.Side == editor.DiffOld {
+				sd = sideOld
+			}
+			w.addComment(f.Path, sd, r.Start+1, r.End+1)
+		},
+	}
+	if splitWorking {
+		d.RenderHunkActions = func(bar ui.Element, a *editor.DiffHunkActions) {
+			bar.Style(s.Direction(s.Horizontal), s.Gap(4)).Children(func() {
+				if f.Section == diff.SectionUnstaged {
+					ui.Button("Stage Hunk").OnClick(func() { w.stageHunk(f, a.Hunk) })
+					if editable {
+						ui.Button("Revert").OnClick(a.Revert)
+					}
+				} else if f.Section == diff.SectionStaged {
+					ui.Button("Unstage Hunk").OnClick(func() { w.unstageHunk(f, a.Hunk) })
 				}
 			})
-		})
-		// The copy button shows while the pointer is over the header; it
-		// is always built, so that the elements after it keep their state.
-		cp := iconButton(c, iconCopy, "Copy path")
-		if !h.Hovered() && !cp.FocusVisible() {
-			cp.Opacity(0)
 		}
-		if cp.Clicked() {
-			c.WriteClipboard(f.Path)
-			c.Toast("Copied " + f.Name())
+	}
+	lastPct := st.DiffSplitPercent
+	d.OnView = func() {
+		if d.Layout == editor.DiffSplit && d.SplitPercent > 0 && math.Abs(float64(d.SplitPercent-lastPct)) >= 0.5 {
+			lastPct = d.SplitPercent
+			w.syncSplitPercent(f, d.SplitPercent)
 		}
-		open := iconButton(c, iconOpen, "Open file in editor").Disabled(f.Status == diff.Deleted || f.Directory)
-		if f.Status == diff.Deleted {
-			open.Tooltip("Deleted files cannot be opened")
+	}
+	d.RenderAnnotation = func(a editor.DiffAnnotation) {
+		switch v := a.Key.(type) {
+		case *comment:
+			w.commentCard(v, f)
+		case *github.Thread:
+			w.threadCard(f, v)
+		case *gitlab.Discussion:
+			w.mrDiscussionCard(f, v)
+		case *aiNote:
+			w.aiNoteCard(v)
 		}
-		if open.Clicked() {
-			w.openInEditor(f.Path, firstLine(f))
-		}
-		if countable(f) && (f.Additions > 0 || f.Deletions > 0) {
-			ui.Row(c).Gap(8).Padding(4, 9).Radius(14).Background(pal.pill).Shrink(0).
-				Tooltip(lines(f.Additions, "added") + ", " + lines(f.Deletions, "removed")).Children(func() {
-				ui.Text(c, "+"+thousands(f.Additions)).Font(w.codeFont()).FontSize(12).FontWeight(600).TextColor(pal.addText)
-				ui.Text(c, "-"+thousands(f.Deletions)).Font(w.codeFont()).FontSize(12).FontWeight(600).TextColor(pal.delText)
-			})
-		}
-		if f.Generated {
-			ui.Text(c, "Generated").FontSize(11).FontWeight(600).Padding(4, 9).Radius(14).
-				Background(pal.ref.Alpha(0.15)).TextColor(pal.ref).Shrink(0)
-		}
-		if n := w.openThreads(f.Path); n > 0 {
-			ui.Row(c).Gap(4).Padding(4, 9).Radius(14).Background(pal.pill).TextColor(t.TextMuted).Shrink(0).
-				Tooltip(plural(n, "unresolved thread")).Children(func() {
-				ui.Icon(c, iconComment).FontSize(12)
-				ui.Text(c, itoa(n)).Font(w.codeFont()).FontSize(12).FontWeight(600)
-			})
-		}
-		w.viewedButton(c, pal, f, viewed)
-	})
+	}
+	w.populateAnnotations(f, d)
+	return d
 }
 
-// viewedButton marks a file viewed, which collapses it.
-func (w *window) viewedButton(c *ui.Context, pal *palette, f *fileState, viewed bool) {
-	t := c.Theme()
-	on := viewed
-	b := ui.CheckboxBase(c, &on).Gap(7).Height(30).Padding(0, 11).Radius(14).Shrink(0).
-		Border(1, ui.RGBA(127, 127, 127, 0.22)).Label("Viewed")
-	b.OnClick(func() { w.setViewed(f, on) })
-	if b.Hovered() {
-		b.Background(pal.hover)
+func (f *fileState) oneSided() bool {
+	switch f.Status {
+	case diff.Added, diff.Untracked, diff.Deleted:
+		return true
 	}
-	if viewed {
-		b.Border(1, pal.viewed.Alpha(0.44)).TextColor(pal.viewed)
-	}
-	b.Children(func() {
-		box := ui.Box(c).Size(15, 15).Radius(4).Center()
-		if viewed {
-			box.Background(pal.viewed).Children(func() {
-				ui.Icon(c, iconCheck).FontSize(11).TextColor(pal.codeBg)
-			})
-		} else {
-			box.Border(1.5, ui.RGBA(127, 127, 127, 0.45))
-		}
-		ui.Text(c, "Viewed").FontSize(12).FontWeight(600).TextColor(map[bool]ui.Color{true: pal.viewed, false: t.Text}[viewed])
-	})
+	return false
 }
 
-// setAllCollapsed collapses or expands every file.
-func (w *window) setAllCollapsed(collapsed bool) {
+func (w *window) syncFileAnnotations(path string) {
 	for _, f := range w.files {
-		f.collapsed = collapsed
+		if f.Path == path && f.diffState != nil {
+			w.populateAnnotations(f, f.diffState)
+			f.diffState.Refresh()
+		}
 	}
-	w.rowsDirty = true
 }
 
-// firstLine is the first changed line of a file, to open it there.
-func firstLine(f *fileState) int {
-	for _, h := range f.Hunks {
-		for _, l := range h.Lines {
-			if l.Kind == diff.Add {
-				return l.New
-			}
+func estimateAnnotationHeight(minH float32, texts ...string) float32 {
+	lines := 0
+	for _, t := range texts {
+		t = strings.TrimSpace(t)
+		if t == "" {
+			continue
 		}
-		if h.NewStart > 0 {
-			return h.NewStart
+		for _, l := range strings.Split(t, "\n") {
+			lines += max(1, (len(l)+68)/69)
 		}
 	}
-	return 0
+	h := minH + float32(max(0, lines-2))*18
+	if h < minH {
+		h = minH
+	}
+	if h > 420 {
+		h = 420
+	}
+	return h
 }
 
-// gutterWidth is the width of a column of line numbers.
-func (w *window) gutterWidth(c *ui.Context, f *fileState) float32 {
-	return float32(f.metrics().digits)*w.charWidth(c) + 18
-}
-
-func (w *window) gapRow(c *ui.Context, pal *palette, f *fileState, r *row) {
-	t := c.Theme()
-	gutter := w.gutterWidth(c, f)
-	if !w.splitFile(f) && !f.oneSided() {
-		gutter = 2*gutter - 4
-	}
-	first, last := r.gap == 0, int(r.gap) == len(f.Hunks)
-	n := int(r.count)
-	expand := func(top, bottom int) {
-		if f.expanded == nil {
-			f.expanded = map[int]gapShown{}
-		}
-		s := f.expanded[int(r.gap)]
-		s.top += top
-		s.bottom += bottom
-		f.expanded[int(r.gap)] = s
-		f.metricsDone = false
-		w.rowsDirty = true
-	}
-	all := func() { expand(n, 0) }
-	can := f.canExpand()
-	w.card(c, pal).Height(30).Background(pal.gapBg).Children(func() {
-		ui.Row(c).Width(gutter + 4).Height(30).Shrink(0).Children(func() {
-			button := func(svg *ui.SVG, tip string, action func()) {
-				b := ui.ButtonBase(c).Grow(1).Height(30).Center().Label(tip).Tooltip(tip).TextColor(pal.gapText).Disabled(!can)
-				b.BorderWidth(0, 2, 0, 0).BorderColor(pal.codeBg)
-				if b.Hovered() {
-					b.TextColor(t.Text).Background(pal.hover)
-				}
-				b.Children(func() { ui.Icon(c, svg).FontSize(14) })
-				if b.Clicked() {
-					action()
-				}
-			}
-			switch {
-			case n <= expandStep && first:
-				button(iconArrowUp, "Show the lines above", all)
-			case n <= expandStep && last:
-				button(iconArrowDown, "Show the lines below", all)
-			case n <= expandStep:
-				button(iconExpand, "Show the lines", all)
-			default:
-				if !first {
-					button(iconArrowDown, fmt.Sprintf("Show %d more lines", expandStep), func() { expand(expandStep, 0) })
-				}
-				if !last {
-					button(iconArrowUp, fmt.Sprintf("Show %d more lines", expandStep), func() { expand(0, expandStep) })
-				}
-			}
-		})
-		label := ui.ButtonBase(c).Padding(0, 12).Height(30).FocusRing(false).Disabled(!can).Children(func() {
-			text := fmt.Sprintf("%d unmodified lines", n)
-			if n == 1 {
-				text = "1 unmodified line"
-			}
-			ui.Text(c, text).FontSize(12).TextColor(pal.gapText)
-		})
-		if label.Hovered() && can {
-			label.Underline()
-		}
-		if label.Clicked() {
-			switch {
-			case n <= expandStep:
-				all()
-			case first:
-				expand(0, expandStep)
-			case last:
-				expand(expandStep, 0)
-			default:
-				expand(expandStep, expandStep)
-			}
-		}
-		if n > expandStep {
-			b := ui.ButtonBase(c).Padding(3, 8).Radius(6).Disabled(!can).Children(func() {
-				ui.Text(c, "Expand all").FontSize(12).FontWeight(600).TextColor(pal.gapText)
-			})
-			if b.Hovered() {
-				b.Background(pal.hover)
-			}
-			if b.Clicked() {
-				all()
-			}
-		}
-		if h := r.gap; int(h) < len(f.Hunks) && f.Hunks[h].Section != "" {
-			ui.Text(c, f.Hunks[h].Section).Font(w.codeFont()).FontSize(12).TextColor(pal.gapText).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-		}
-	})
-}
-
-// lineSide is what one side of a line row shows.
-type lineSide struct {
-	present bool
-	kind    diff.LineKind
-	num     int
-	text    string
-	segs    []highlight.Seg
-	words   []diff.Range
-	hunk    int32
-	index   int32 // the line's index in its hunk, -1 for expanded context
-}
-
-// sideOf returns a line of a row for the old or the new side.
-func (w *window) sideOf(f *fileState, r *row, s side) lineSide {
-	if r.hunk < 0 {
-		// Expanded context.
-		ls := lineSide{present: true, kind: diff.Context, hunk: -1, index: -1}
-		if s == sideOld {
-			ls.num = int(r.old)
-			ls.text = f.contextText(r.old, r.new)
-			if int(r.old) <= len(f.oldHL) {
-				ls.segs = f.oldHL[r.old-1]
-			} else if int(r.new) <= len(f.newHL) {
-				ls.segs = f.newHL[r.new-1]
-			}
-		} else {
-			ls.num = int(r.new)
-			ls.text = f.contextText(r.old, r.new)
-			if int(r.new) <= len(f.newHL) {
-				ls.segs = f.newHL[r.new-1]
-			}
-		}
-		return ls
-	}
-	idx := r.a
-	if s == sideNew && w.splitFile(f) {
-		idx = r.b
-	}
-	l := f.lineAt(r.hunk, idx)
-	if l == nil {
-		return lineSide{}
-	}
-	ls := lineSide{present: true, kind: l.Kind, text: l.Text, hunk: r.hunk, index: idx}
-	if l.Kind == diff.Del {
-		ls.num = l.Old
-		if l.Old <= len(f.oldHL) {
-			ls.segs = f.oldHL[l.Old-1]
-		}
-	} else {
-		ls.num = l.New
-		if s == sideOld && l.Kind == diff.Context {
-			ls.num = l.Old
-		}
-		if l.New > 0 && l.New <= len(f.newHL) {
-			ls.segs = f.newHL[l.New-1]
-		}
-	}
-	ls.words = f.words[[2]int{int(r.hunk), int(idx)}]
-	return ls
-}
-
-func (w *window) lineRow(c *ui.Context, pal *palette, f *fileState, r *row) {
-	gutter := w.gutterWidth(c, f)
-	lh := w.lineHeight()
-	e := w.card(c, pal).AlignItems(ui.Stretch).MinHeight(lh)
-	hs := w.hscroll[f.Path]
-	if !w.settings.WordWrap {
-		handle := ui.Local(e, "input-handle", func() ui.Handle { return ui.Handle{} })
-		e.Bind(handle)
-		charWidth := w.charWidth(c)
-		e.HandleInput(func(ev ui.InputEvent) bool {
-			if ev.Kind != ui.InputScroll || math.Abs(float64(ev.DX)) <= math.Abs(float64(ev.DY)) {
-				return false
-			}
-			b := handle.Bounds(c)
-			code := b.W - 2*gutter - 40
-			if w.splitFile(f) {
-				code = b.W/2 - gutter - 30
-			}
-			limit := max(float32(f.metrics().maxCols)*charWidth-code, 0)
-			w.hscroll[f.Path] = min(max(w.hscroll[f.Path]+ev.DX, 0), limit)
-			w.invalidate()
-			return true
-		})
-	}
-	if !w.splitFile(f) {
-		s := w.sideOf(f, r, sideNew)
-		sd := sideNew
-		if s.kind == diff.Del {
-			sd = sideOld
-		}
-		e.Children(func() {
-			w.lineCell(c, pal, f, r, s, sd, gutter, hs, !f.oneSided())
-		})
+func (w *window) syncSplitPercent(source *fileState, pct float32) {
+	if pct <= 0 || pct >= 100 {
 		return
 	}
-	e.Children(func() {
-		left := w.sideOf(f, r, sideOld)
-		right := w.sideOf(f, r, sideNew)
-		ui.Row(c).Grow(1).Basis(0).MinWidth(0).AlignItems(ui.Stretch).Children(func() {
-			w.lineCell(c, pal, f, r, left, sideOld, gutter, hs, false)
-		})
-		ui.Box(c).Width(1).Shrink(0).Background(pal.cardBorder)
-		ui.Row(c).Grow(1).Basis(0).MinWidth(0).AlignItems(ui.Stretch).Children(func() {
-			w.lineCell(c, pal, f, r, right, sideNew, gutter, hs, false)
-		})
-	})
+	for _, f := range w.files {
+		if f == source || f.diffState == nil || f.diffState.Layout != editor.DiffSplit {
+			continue
+		}
+		if math.Abs(float64(f.diffState.SplitPercent-pct)) >= 0.5 {
+			f.diffState.SplitPercent = pct
+			f.diffState.Refresh()
+		}
+	}
+	if math.Abs(float64(w.settingsSnapshot().DiffSplitPercent-pct)) >= 0.5 {
+		cfg.Update(func(s *Settings) { s.DiffSplitPercent = pct })
+	}
 }
 
-// lineCell shows a line: its numbers and its code.
-func (w *window) lineCell(c *ui.Context, pal *palette, f *fileState, r *row, s lineSide, sd side, gutter, hs float32, unified bool) {
-	lh := w.lineHeight()
-	if !s.present {
-		ui.Box(c).Grow(1).Background(pal.emptySide).MinHeight(lh)
+func (w *window) populateAnnotations(f *fileState, d *editor.DiffState) {
+	if d == nil {
 		return
 	}
-	bg, gutterBg, bar, numColor := pal.codeBg, pal.codeBg, ui.Transparent, pal.lineNumber
-	var wordColor ui.Color
-	switch s.kind {
-	case diff.Add:
-		bg, gutterBg, bar, numColor, wordColor = pal.addBg, pal.addGutter, pal.addBar, pal.addBar, pal.addWord
-	case diff.Del:
-		bg, gutterBg, bar, numColor, wordColor = pal.delBg, pal.delGutter, pal.delBar, pal.delBar, pal.delWord
-	}
-	cell := ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Stretch).Background(bg)
-	if w.isSelectedLine(f, s) {
-		cell.Background(blend(bg, pal.selected))
-		gutterBg = blend(gutterBg, pal.selected)
-	} else if cell.Hovered() {
-		cell.Background(blend(bg, pal.hover.Alpha(0.5)))
-		gutterBg = blend(gutterBg, pal.hover.Alpha(0.5))
-	}
-	if cell.Clicked() {
-		w.addComment(f.Path, sd, s.num, s.num)
-	}
-	cell.ContextMenu(func(m *ui.Menu) {
-		if m.Item(fmt.Sprintf("Comment on Line %d", s.num)).Chosen() {
-			w.addComment(f.Path, sd, s.num, s.num)
+	anns := d.Annotations[:0]
+	for _, cm := range w.comments {
+		if cm.path != f.Path {
+			continue
 		}
-		if m.Item("Copy Line").Chosen() {
-			c.WriteClipboard(s.text)
+		sd := editor.DiffNew
+		if cm.side == sideOld {
+			sd = editor.DiffOld
 		}
-		m.Separator()
-		line := s.num
-		if sd == sideOld {
-			line = 0
-		}
-		if m.Item("Open in Editor").Disabled(f.Status == diff.Deleted).Chosen() {
-			w.openInEditor(f.Path, line)
-		}
-		if m.Item("Copy Path").Chosen() {
-			c.WriteClipboard(f.Path)
-		}
-	})
-	cell.Children(func() {
-		num := func(n int, width float32) {
-			txt := ""
-			if n > 0 {
-				txt = fmt.Sprint(n)
-			}
-			ui.Text(c, txt).Font(w.codeFont()).FontSize(w.codeSize()-1).FixedLineHeight(lh).TextColor(numColor).
-				Width(width).TextAlign(ui.End).Padding(0, 8, 0, 0).Shrink(0)
-		}
-		hovered := cell.Hovered()
-		ui.Row(c).Shrink(0).AlignItems(ui.Start).Background(gutterBg).Children(func() {
-			ui.Box(c).Width(4).AlignSelf(ui.Stretch).Background(bar)
-			if unified {
-				old, new := 0, 0
-				if r.hunk < 0 {
-					old, new = int(r.old), int(r.new)
-				} else if l := f.lineAt(r.hunk, s.index); l != nil {
-					old, new = l.Old, l.New
-				}
-				num(old, gutter-4)
-				num(new, gutter-4)
-			} else {
-				num(s.num, gutter-4)
-			}
+		anns = append(anns, editor.DiffAnnotation{
+			Side:   sd,
+			Line:   max(0, cm.line-1),
+			Height: estimateAnnotationHeight(116, cm.currentText()),
+			Key:    cm,
 		})
-		spans := w.lineSpans(f, s, sd, pal, wordColor)
-		// The button commenting on the line, at the edge of the numbers
-		// while the pointer is over the line; always built, so that the
-		// elements after it keep their state.
-		numbers := gutter
-		if unified {
-			numbers = 2*gutter - 4
-		}
-		plus := ui.ButtonBase(c).Absolute().Top((lh-18)/2).Left(numbers-9).Size(18, 18).Radius(5).Center().
-			Background(c.Theme().Accent).TextColor(c.Theme().AccentText).Label("Comment").Tooltip("Comment on this line").FocusRing(false)
-		if !hovered {
-			plus.Opacity(0)
-		}
-		plus.Children(func() { ui.Icon(c, iconPlus).FontSize(13) })
-		if plus.Clicked() {
-			w.addComment(f.Path, sd, s.num, s.num)
-		}
-		// The margin keeps the clipped code clear of the line numbers.
-		code := ui.Box(c).Grow(1).Basis(0).MinWidth(0).ClipX().Margin(0, 10)
-		code.Children(func() {
-			text := ui.RichText(c, spans...).Font(w.codeFont()).
-				FontSize(w.codeSize()).FixedLineHeight(lh).TextColor(pal.code)
-			if !w.settings.WordWrap {
-				text.NoWrap().AlignSelf(ui.Start).Left(-hs)
+	}
+	if w.pr != nil && w.pr.reviews != nil {
+		for _, th := range w.pr.reviews.Threads {
+			if th.Path != f.Path || th.Line <= 0 {
+				continue
 			}
-		})
-	})
-}
-
-// lineSpans styles the code of a line: kept from frame to frame, apart from
-// the lines holding matches of the find bar, whose marks move.
-func (w *window) lineSpans(f *fileState, s lineSide, sd side, pal *palette, wordColor ui.Color) []ui.Span {
-	var marks []mark
-	for _, rg := range s.words {
-		marks = append(marks, mark{Range: rg, color: wordColor})
-	}
-	if w.searching() {
-		if found := findRanges(s.text, w.query); found != nil {
-			active := w.activeMatch(f, s)
-			for _, rg := range found {
-				color := pal.match
-				if active {
-					color = pal.matchNow
-				}
-				marks = append(marks, mark{Range: rg, color: color})
+			sd := editor.DiffNew
+			if th.Side == "LEFT" {
+				sd = editor.DiffOld
 			}
-			return codeSpans(s.text, s.segs, marks, pal)
-		}
-	}
-	key := spanKey{hunk: s.hunk, index: s.index, num: int32(s.num), side: sd, dark: pal == &darkPalette}
-	if spans, ok := f.spans[key]; ok {
-		return spans
-	}
-	spans := codeSpans(s.text, s.segs, marks, pal)
-	if f.spans == nil {
-		f.spans = map[spanKey][]ui.Span{}
-	}
-	f.spans[key] = spans
-	return spans
-}
-
-// blend lays a translucent color over another.
-func blend(base, over ui.Color) ui.Color { return over.Over(base) }
-
-// commentRow shows a comment, under the line it is on.
-func (w *window) commentRow(c *ui.Context, pal *palette, f *fileState, cm *comment) {
-	t := c.Theme()
-	w.card(c, pal).Padding(8, 16).Gap(10).AlignItems(ui.Start).Children(func() {
-		ui.Avatar(c, w.userName(), nil).Size(28, 28).Shrink(0)
-		box := ui.Column(c).Grow(1).MinWidth(0).Radius(12).Border(1, pal.cardBorder).Background(pal.headerBg).Clip()
-		box.Children(func() {
-			ui.Row(c).Height(32).Padding(0, 4, 0, 10).Gap(8).BorderWidth(0, 0, 1, 0).BorderColor(pal.cardBorder).Children(func() {
-				ui.Text(c, w.userName()).FontSize(12).Bold()
-				ui.Text(c, cm.label()).FontSize(11).TextColor(t.TextMuted)
-				ui.Spacer(c)
-				if iconButton(c, iconClose, "Delete comment").Size(24, 24).Clicked() {
-					w.deleteComment(cm)
-				}
+			var texts []string
+			for _, cm := range th.Comments {
+				texts = append(texts, cm.Body)
+			}
+			base := float32(84 + len(th.Comments)*24)
+			anns = append(anns, editor.DiffAnnotation{
+				Side:   sd,
+				Line:   max(0, th.Line-1),
+				Height: estimateAnnotationHeight(base, texts...),
+				Key:    th,
 			})
-			area := ui.TextAreaBase(c, &cm.text).Placeholder("Write a review comment…").MinHeight(64).Padding(8, 10).
-				FontSize(13).Label("Review comment")
-			if cm.focus {
-				area.Focus()
-				cm.focus = false
-			}
-			if area.Shortcut(ui.Cmd, ui.KeyEnter) {
-				if w.source.kind == sourcePull && w.pr.canWrite() {
-					w.postComment(cm, true)
-				} else {
-					w.focusList = true
-				}
-			}
-			if area.Shortcut(0, ui.KeyEscape) {
-				if cm.pending() {
-					w.discarding = cm
-				} else {
-					w.deleteComment(cm)
-					w.focusList = true
-				}
-			}
-			focused := area.Focused()
-			if focused {
-				w.typing = true
-			}
-			if cm.wasFocused && !focused && !cm.pending() {
-				// An empty comment the user left goes.
-				w.deleteComment(cm)
-			}
-			cm.wasFocused = focused
-			if focused {
-				box.Border(1, t.Accent.Alpha(0.6))
-			}
-			if w.source.kind == sourcePull {
-				w.prCommentActions(c, pal, cm)
-			}
-		})
-	})
-}
-
-// userName is the name of the git user, for comments, which loadUser
-// reads as the window opens.
-func (w *window) userName() string {
-	if w.user == "" {
-		return "Git user"
+		}
 	}
-	return w.user
+	if w.mr != nil {
+		for i := range w.mr.discussions {
+			ds := &w.mr.discussions[i]
+			if len(ds.Notes) == 0 || ds.Notes[0].Position == nil {
+				continue
+			}
+			pos := ds.Notes[0].Position
+			if pos.NewPath != f.Path && pos.OldPath != f.Path {
+				continue
+			}
+			sd := editor.DiffNew
+			ln := pos.NewLine
+			if ln <= 0 && pos.OldLine > 0 {
+				sd = editor.DiffOld
+				ln = pos.OldLine
+			}
+			if ln <= 0 {
+				continue
+			}
+			var texts []string
+			for _, n := range ds.Notes {
+				texts = append(texts, n.Body)
+			}
+			base := float32(84 + len(ds.Notes)*24)
+			anns = append(anns, editor.DiffAnnotation{
+				Side:   sd,
+				Line:   ln - 1,
+				Height: estimateAnnotationHeight(base, texts...),
+				Key:    ds,
+			})
+		}
+	}
+	for _, n := range w.notes {
+		if n.path != f.Path || n.line <= 0 {
+			continue
+		}
+		sd := editor.DiffNew
+		if n.side == sideOld {
+			sd = editor.DiffOld
+		}
+		anns = append(anns, editor.DiffAnnotation{
+			Side:   sd,
+			Line:   n.line - 1,
+			Height: estimateAnnotationHeight(76, n.text),
+			Key:    n,
+		})
+	}
+	d.Annotations = anns
 }
 
-// imageRow shows a changed picture: the old one and the new one, side by
-// side, on a checkerboard for their transparency.
-func (w *window) imageRow(c *ui.Context, pal *palette, f *fileState) {
-	t := c.Theme()
-	pane := func(label string, img *ui.Bitmap, size int, bar ui.Color) {
-		ui.Column(c).Grow(1).Basis(0).MinWidth(0).Padding(14).Gap(8).AlignItems(ui.Center).Children(func() {
-			if img == nil {
-				ui.Text(c, "No "+strings.ToLower(label)+" image").FontSize(12).TextColor(t.TextMuted)
+func (w *window) refreshAllDiffViews() {
+	st := w.settingsSnapshot()
+	theme := lightEditorTheme
+	if c := ui.Current(); c != nil {
+		theme = editorThemeFor(c.Theme())
+	}
+	for _, f := range w.files {
+		if f.diffState == nil {
+			continue
+		}
+		f.diffState.Wrap = st.WordWrap
+		f.diffState.ExpandUnchanged = st.ExpandUnchanged
+		f.diffState.Theme = theme
+		f.diffState.Font = editor.Font{Family: w.codeFont(), Size: float32(st.CodeFontSize)}
+		f.diffState.Refresh()
+	}
+}
+
+func (w *window) diffSurface() {
+	c := ui.Current()
+	pal := paletteFor(c.Theme())
+
+	sv := ui.ScrollView().Ref(&w.reviewEl)
+	if w.reviewScroll != nil {
+		sv.TrackScroll(w.reviewScroll)
+	}
+	sv.Style(s.Grow(1), s.Width(s.Fill), s.Background(pal.appBg)).Children(func() {
+		ui.Dynamic(func() {
+			if exp := w.expandedMD.Get(); exp != nil {
+				w.expandedMarkdownSurface(exp)
 				return
 			}
-			iw, ih := img.Size()
-			scale := min(float32(1), 320/float32(max(ih, 1)))
-			ui.Box(c).Size(float32(iw)*scale, float32(ih)*scale).MaxWidthPercent(100).Radius(4).Border(1, pal.cardBorder).Clip().
-				Stripes(ui.RGBA(127, 127, 127, 0.12), 6, 6, 45).Children(func() {
-				ui.Image(c, img).Fill()
+			ui.Column().Style(s.Width(s.Fill), s.Padding(12, 16, 36), s.Gap(12)).Children(func() {
+			// Worktree changed banner
+			ui.Show(w.dirtyWorktreeSig, func() {
+				ui.Row().Style(s.Padding(10, 14), s.Radius(10), s.Gap(10), s.Align(s.Center),
+					s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.ref.Alpha(0.35))).Children(func() {
+					ui.Text("Working tree changed on disk.").Style(s.FontSize(13), s.Grow(1))
+					ui.PrimaryButton("Reload Changes").OnClick(w.refresh)
+				})
+			}, nil)
+
+			// Commit message / PR / MR / AI summary banners
+			ui.Dynamic(func() {
+				src := w.sourceSig.Get()
+				cm := w.commitSig.Get()
+				_ = w.pullTick.Get()
+				_ = w.analysisTick.Get()
+
+				if src.kind == sourceCommit && cm != nil {
+					w.commitBanner(cm)
+				}
+				if src.kind == sourcePull && w.pr != nil && w.pr.meta != nil {
+					w.pullHeaderCard()
+				}
+				if src.kind == sourceMergeRequest && w.mr != nil && w.mr.meta != nil {
+					w.mrHeaderCard()
+				}
+				if w.showSummary() {
+					w.summaryCard()
+				}
 			})
-			ui.Row(c).Gap(6).Children(func() {
-				ui.Box(c).Size(8, 8).Radius(4).Background(bar)
-				ui.Textf(c, "%s · %d×%d · %s", label, iw, ih, formatBytes(size)).FontSize(11).TextColor(t.TextMuted)
+
+			// File cards (grouped or flat)
+			ui.Dynamic(func() {
+				files := w.filesSig.Get()
+				_ = w.groupPrefSig.Get()
+				_ = w.viewedTick.Get()
+				_ = w.query.Get()
+				_ = w.finding.Get()
+				_ = w.filter.Get()
+
+				if len(files) == 0 {
+					return
+				}
+
+				if len(w.groups) > 0 {
+					for gi, g := range w.groups {
+						var members []int
+						for fi, f := range files {
+							if f.group == gi && w.fileVisible(fi) {
+								members = append(members, fi)
+							}
+						}
+						if len(members) == 0 {
+							continue
+						}
+						w.groupHeaderCard(gi, g, members)
+						for _, fi := range members {
+							w.fileCard(fi, files[fi])
+						}
+					}
+					return
+				}
+
+				// Staged / Unstaged section headers when split mode is enabled.
+				if w.settingsSnapshot().SplitStagedUnstaged && w.sourceSig.Peek().kind == sourceWorkingTree {
+					var staged, unstaged []int
+					for fi, f := range files {
+						if !w.fileVisible(fi) {
+							continue
+						}
+						if f.Section == diff.SectionStaged {
+							staged = append(staged, fi)
+						} else {
+							unstaged = append(unstaged, fi)
+						}
+					}
+					if len(staged) > 0 {
+						w.sectionHeader("Staged Changes", len(staged), pal.viewed)
+						for _, fi := range staged {
+							w.fileCard(fi, files[fi])
+						}
+					}
+					if len(unstaged) > 0 {
+						w.sectionHeader("Unstaged Changes", len(unstaged), pal.ref)
+						for _, fi := range unstaged {
+							w.fileCard(fi, files[fi])
+						}
+					}
+					return
+				}
+
+				for fi, f := range files {
+					if w.fileVisible(fi) {
+						w.fileCard(fi, f)
+					}
+				}
 			})
 		})
-	}
-	w.card(c, pal).AlignItems(ui.Stretch).Children(func() {
-		if f.Status != diff.Added && f.Status != diff.Untracked {
-			pane("Old", f.oldImage, f.oldSize, pal.delBar)
-		}
-		if f.Status != diff.Deleted && f.Status != diff.Added && f.Status != diff.Untracked {
-			ui.Box(c).Width(1).Background(pal.cardBorder)
-		}
-		if f.Status != diff.Deleted {
-			pane("New", f.newImage, f.newSize, pal.addBar)
+		})
+	})
+}
+
+func (w *window) expandedMarkdownSurface(f *fileState) {
+	pal := paletteFor(ui.Current().Theme())
+	ui.Column().Style(s.MaxWidth(960), s.Width(s.Fill), s.Margin(0, s.AutoMargin), s.Padding(18, 24, 40), s.Gap(12)).Children(func() {
+		ui.Row().Style(s.Padding(10, 14), s.Radius(10), s.Gap(8), s.Align(s.Center),
+			s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
+			ui.Button("← Back to Diff").OnClick(func() { w.expandedMD.Set(nil) })
+			fileIcon(f, 15)
+			ui.Text(f.Path).Style(s.Font(w.codeFont()), s.FontSize(13), s.FontWeight(s.Semibold), s.Grow(1), s.NoWrap(true))
+			ui.Show(f.dirty, func() {
+				ui.PrimaryButton("Save").OnClick(func() { w.saveFile(f) })
+			}, nil)
+			ui.Button("Show Diff").OnClick(func() {
+				f.previewMD.Set(false)
+				w.expandedMD.Set(nil)
+			})
+		})
+		ui.Box().Style(s.Padding(22, 26), s.Radius(10),
+			s.Background(pal.codeBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
+			markdown.View(func() string {
+				if f.diffState != nil && f.diffState.New != nil {
+					f.diffState.New.Version()
+					return f.diffState.New.String()
+				}
+				return f.newText
+			}, w.markdownOptions())
+		})
+	})
+}
+
+func (w *window) sectionHeader(title string, count int, col s.Color) {
+	ui.Row().Style(s.Padding(6, 4), s.Gap(8), s.Align(s.Center)).Children(func() {
+		ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(col))
+		ui.Text(fmt.Sprintf("%s (%d)", title, count)).
+			Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
+	})
+}
+
+func (w *window) commitBanner(cm *git.Commit) {
+	pal := paletteFor(ui.Current().Theme())
+	ui.Column().Style(s.Padding(14, 16), s.Radius(cardRadius), s.Gap(6),
+		s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Text(cm.Subject).Style(s.FontSize(15), s.FontWeight(s.Bold), s.Grow(1))
+			ui.Text(cm.Short).Style(s.Font(w.codeFont()), s.FontSize(12), s.Padding(2, 7), s.Radius(6),
+				s.Background(pal.pill), s.TextColor(pal.ref))
+		})
+		ui.Textf("%s · %s", cm.Author, relativeTime(cm.Time, timeNow())).
+			Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+		if cm.Body != "" {
+			markdown.View(cm.Body, w.markdownOptions())
 		}
 	})
 }
 
-// formatBytes writes a size: 512 B, 1.5 KiB, 12 MiB.
-func formatBytes(n int) string {
-	if n < 1024 {
-		return fmt.Sprintf("%d B", n)
+func (w *window) fileCard(idx int, f *fileState) {
+	pal := paletteFor(ui.Current().Theme())
+
+	borderColor := pal.cardBorder
+	if f.Section == diff.SectionStaged {
+		borderColor = pal.viewed.Alpha(0.35)
+	} else if f.Section == diff.SectionUnstaged {
+		borderColor = pal.ref.Alpha(0.35)
 	}
-	v, unit := float64(n)/1024, "KiB"
-	for _, u := range []string{"MiB", "GiB"} {
-		if v < 1024 {
-			break
-		}
-		v, unit = v/1024, u
-	}
-	if v < 10 {
-		return fmt.Sprintf("%.1f %s", v, unit)
-	}
-	return fmt.Sprintf("%.0f %s", v, unit)
+
+	ui.Column().Ref(&f.cardEl).Style(
+		s.Radius(cardRadius),
+		s.Overflow(s.Clip),
+		s.Background(pal.codeBg),
+		s.BorderWidth(1),
+		s.BorderColor(borderColor),
+		s.Shadow(s.BoxShadow{Y: 1, Blur: 4, Color: s.RGBA(0, 0, 0, 0.06)}),
+	).Children(func() {
+		w.fileHeader(idx, f)
+		w.fileNotesBanner(f)
+		ui.Show(func() bool { return !f.collapsed.Get() }, func() {
+			w.fileBody(f)
+		}, nil)
+	})
 }
+
+func (w *window) fileNotesBanner(f *fileState) {
+	ui.Dynamic(func() {
+		_ = w.analysisTick.Get()
+		notes := w.fileNotes[f.Path]
+		if len(notes) == 0 {
+			return
+		}
+		pal := paletteFor(ui.Current().Theme())
+		ui.Column().Style(s.Padding(8, 12), s.Gap(6), s.Background(s.Palette.Accent.Alpha(0.06)),
+			s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.cardBorder)).Children(func() {
+			for _, fn := range notes {
+				ui.Row().Style(s.Gap(8), s.Align(s.Start)).Children(func() {
+					ui.Icon(iconSparkle).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.Accent), s.MarginTop(2), s.NoShrink(true))
+					ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
+						if fn.Critical {
+							ui.Text("Critical").Style(s.FontSize(10), s.FontWeight(s.Semibold), s.Padding(1, 5), s.Radius(4),
+								s.Background(pal.delBg), s.TextColor(pal.delText))
+						}
+						markdown.View(fn.Text, w.markdownOptions())
+					})
+				})
+			}
+		})
+	})
+}
+
+func splitDirBase(p string) (dir, base string) {
+	i := strings.LastIndexByte(p, '/')
+	if i < 0 {
+		return "", p
+	}
+	return p[:i+1], p[i+1:]
+}
+
+func (w *window) fileHeader(idx int, f *fileState) {
+	pal := paletteFor(ui.Current().Theme())
+	dir, base := splitDirBase(f.Path)
+	ui.Row().Style(s.Padding(8, 12), s.Gap(8), s.Align(s.Center),
+		s.Background(pal.headerBg), s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.cardBorder)).Children(func() {
+		// Collapse toggle
+		ui.ButtonBase().Label("Toggle file").Style(s.Padding(2, 4), s.Radius(5), s.Hover(s.Background(pal.hover))).
+			OnClick(func() { f.collapsed.Update(func(v bool) bool { return !v }) }).Children(func() {
+			ui.Icon(func() *ui.SVG {
+				if f.collapsed.Get() {
+					return iconChevronRight
+				}
+				return iconChevronDown
+			}).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.TextMuted))
+		})
+
+		fileIcon(f, 15)
+
+		// File path (muted dir + bold filename + rename pill) + dirty indicator
+		ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Shrink(1), s.Align(s.Center), s.Gap(6)).Children(func() {
+			if dir != "" {
+				ui.Text(dir).Style(s.Font(w.codeFont()), s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoWrap(true), s.Shrink(1), s.MinWidth(0))
+			}
+			ui.Text(func() string {
+				if f.dirty.Get() {
+					return base + " •"
+				}
+				return base
+			}).Style(s.Font(w.codeFont()), s.FontSize(12), s.FontWeight(s.Bold), s.NoWrap(true), s.NoShrink(true))
+			if f.OldPath != "" && f.OldPath != f.Path {
+				ui.Text("from " + f.OldPath).Style(s.Font(w.codeFont()), s.FontSize(10), s.Padding(1, 6), s.Radius(5),
+					s.Background(pal.pill), s.TextColor(s.Palette.TextMuted), s.NoWrap(true), s.Shrink(1), s.MinWidth(0))
+			}
+		})
+
+		// Staged / Unstaged badge & Stage/Unstage button
+		if f.Section == diff.SectionStaged {
+			ui.Text("Staged").Style(s.FontSize(11), s.FontWeight(s.Semibold), s.Padding(2, 6), s.Radius(5),
+				s.Background(pal.viewed.Alpha(0.14)), s.TextColor(pal.viewed))
+			ui.Button("Unstage").OnClick(func() { w.unstageFile(f) })
+		} else if f.Section == diff.SectionUnstaged {
+			ui.Text("Unstaged").Style(s.FontSize(11), s.FontWeight(s.Semibold), s.Padding(2, 6), s.Radius(5),
+				s.Background(pal.ref.Alpha(0.14)), s.TextColor(pal.ref))
+			ui.Button("Stage").OnClick(func() { w.stageFile(f) })
+		}
+
+		// Save button when edited in-place
+		ui.Show(f.dirty, func() {
+			ui.PrimaryButton("Save").OnClick(func() { w.saveFile(f) })
+		}, nil)
+
+		// Multi-line selection comment action
+		if f.selectedRange != nil {
+			ui.Show(func() bool { return f.selectedRange.Get() != nil }, func() {
+				ui.Button(func() string {
+					r := f.selectedRange.Get()
+					if r == nil {
+						return ""
+					}
+					if r.Start == r.End {
+						return fmt.Sprintf("Comment L%d", r.Start+1)
+					}
+					return fmt.Sprintf("Comment L%d–%d", r.Start+1, r.End+1)
+				}).OnClick(func() {
+					r := f.selectedRange.Peek()
+					if r == nil {
+						return
+					}
+					sd := sideNew
+					if r.Side == editor.DiffOld {
+						sd = sideOld
+					}
+					w.addComment(f.Path, sd, r.Start+1, r.End+1)
+					f.selectedRange.Set(nil)
+					if f.diffState != nil {
+						f.diffState.SetSelectedLines(editor.DiffLineRange{}, false)
+					}
+				})
+			}, nil)
+		}
+
+		// Markdown Preview toggle & Expand button
+		if isMarkdownPath(f.Path) && !f.Binary && !f.TooLarge && f.Status != diff.Deleted {
+			ui.Show(f.previewMD, func() {
+				ui.Button("Expand").OnClick(func() { w.expandedMD.Set(f) })
+			}, nil)
+			ui.Button(func() string {
+				if f.previewMD.Get() {
+					return "Show Diff"
+				}
+				return "Preview"
+			}).OnClick(func() {
+				f.previewMD.Update(func(v bool) bool { return !v })
+			})
+		}
+
+		// Line counts
+		if f.Additions > 0 || f.Deletions > 0 {
+			ui.Row().Style(s.Gap(5), s.Padding(2, 7), s.Radius(6), s.Background(pal.pill)).Children(func() {
+				if f.Additions > 0 {
+					ui.Textf("+%d", f.Additions).Style(s.Font(w.codeFont()), s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(pal.addText))
+				}
+				if f.Deletions > 0 {
+					ui.Textf("−%d", f.Deletions).Style(s.Font(w.codeFont()), s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(pal.delText))
+				}
+			})
+		}
+
+		// Viewed checkbox
+		viewedSig := ui.NewSignal(w.isViewed(f.File))
+		ui.Checkbox(viewedSig, "Viewed").OnChange(func() {
+			w.setViewed(f, viewedSig.Peek())
+		})
+
+		// More file actions menu (Copy Path, Expand/Collapse Unchanged, Open in Editor)
+		ui.ButtonBase().Label("File actions").Tooltip("File actions").
+			Style(s.Padding(4), s.Radius(5), s.Hover(s.Background(pal.hover))).
+			Children(func() {
+				ui.Icon(iconMore).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.TextMuted))
+			}).
+			Menu(func(m *ui.Menu) {
+				m.Item("Copy Path").OnClick(func() {
+					if c := ui.Current(); c != nil {
+						c.WriteClipboard(f.Path)
+						c.Toast("Copied " + f.Path)
+					}
+				})
+				if f.diffState != nil {
+					if f.diffState.ExpandUnchanged {
+						m.Item("Collapse Unchanged Lines").OnClick(func() {
+							f.expandedUnchanged = false
+							f.diffState.CollapseAll()
+						})
+					} else {
+						m.Item("Expand Unchanged Lines").OnClick(func() {
+							f.expandedUnchanged = true
+							f.diffState.ExpandAll()
+						})
+					}
+				}
+				if w.repo != nil {
+					m.Separator()
+					m.Item("Open in Editor").OnClick(func() {
+						abs := filepath.Join(w.repo.Root, filepath.FromSlash(f.Path))
+						go openEditor(w.settingsSnapshot().EditorCommand, w.repo.Root, abs, 1)
+					})
+				}
+			})
+		_ = idx
+	})
+}
+
+func (w *window) fileBody(f *fileState) {
+	pal := paletteFor(ui.Current().Theme())
+
+	if f.oldImage != nil || f.newImage != nil {
+		ui.Row().Style(s.Padding(16), s.Gap(16), s.Align(s.Start)).Children(func() {
+			if f.oldImage != nil {
+				ui.Column().Style(s.Gap(6), s.Grow(1)).Children(func() {
+					ui.Textf("Before (%d bytes)", f.oldSize).Style(s.FontSize(11), s.TextColor(pal.delText))
+					ui.Image(f.oldImage).Style(s.MaxWidth(460), s.MaxHeight(360))
+				})
+			}
+			if f.newImage != nil {
+				ui.Column().Style(s.Gap(6), s.Grow(1)).Children(func() {
+					ui.Textf("After (%d bytes)", f.newSize).Style(s.FontSize(11), s.TextColor(pal.addText))
+					ui.Image(f.newImage).Style(s.MaxWidth(460), s.MaxHeight(360))
+				})
+			}
+		})
+		return
+	}
+
+	if note := w.fileNote(f); note != "" {
+		ui.Row().Style(s.Padding(12, 16), s.Gap(10), s.Align(s.Center), s.Background(pal.gapBg)).Children(func() {
+			ui.Text(note).Style(s.FontSize(12), s.TextColor(pal.gapText), s.Grow(1))
+			if f.TooLarge && !f.Binary && !f.Directory && w.repo != nil {
+				ui.Button("Load Diff Anyway").OnClick(func() { w.forceLoadFile(f) })
+			}
+		})
+		return
+	}
+
+	ui.Show(f.previewMD, func() {
+		ui.Box().Style(s.Padding(16, 20), s.Background(pal.codeBg)).Children(func() {
+			markdown.View(func() string {
+				if f.diffState != nil && f.diffState.New != nil {
+					f.diffState.New.Version()
+					return f.diffState.New.String()
+				}
+				return f.newText
+			}, w.markdownOptions())
+		})
+	}, func() {
+		if f.diffState == nil {
+			return
+		}
+		// Remount DiffView with a fresh DiffState so old ui.Dynamic cleanup never wipes the new mount.
+		ui.Dynamic(func() {
+			st := w.settingsSig.Get()
+			_ = w.themeTick.Get()
+			layout := editor.DiffSplit
+			if st.DiffStyle == "unified" || f.oneSided() {
+				layout = editor.DiffUnified
+			}
+			t := ui.Current().Theme()
+			var ds *editor.DiffState
+			ui.Untrack(func() struct{} {
+				var prevSel editor.DiffLineRange
+				var hasSel bool
+				if f.diffState != nil {
+					prevSel, hasSel = f.diffState.SelectedLines()
+				}
+				ds = w.mountDiffState(f, layout, st, editorThemeFor(t))
+				if hasSel {
+					ds.SetSelectedLines(prevSel, true)
+				}
+				f.diffState = ds
+				return struct{}{}
+			})
+			dv := editor.DiffView(ds).Style(s.Width(s.Fill))
+			dv.OnPointer(func(ev ui.PointerEvent) {
+				if ev.Kind == ui.PointerPress && ev.Button == 0 && (ev.Mods&ui.Cmd != 0) {
+					w.lookupDefinitionAtCursor(f)
+				}
+			})
+		})
+	})
+}
+
+func (w *window) nextHunk(dir int) {
+	if len(w.files) == 0 {
+		return
+	}
+	cur := w.currentFile.Peek()
+	if cur < 0 || cur >= len(w.files) {
+		cur = 0
+	}
+	f := w.files[cur]
+	if f.diffState != nil {
+		hi, _ := f.diffState.CurrentHunk()
+		hunks := f.diffState.Hunks()
+		next := hi + dir
+		if next >= 0 && next < len(hunks) {
+			f.diffState.GoToHunk(next)
+			return
+		}
+	}
+	// Move to next/prev file with hunks.
+	n := len(w.files)
+	for step := 1; step <= n; step++ {
+		i := (cur + dir*step + n) % n
+		nf := w.files[i]
+		if nf.diffState != nil && len(nf.diffState.Hunks()) > 0 {
+			w.jumpToFileLine(nf.Path, 1)
+			if dir > 0 {
+				nf.diffState.GoToHunk(0)
+			} else {
+				hs := nf.diffState.Hunks()
+				nf.diffState.GoToHunk(len(hs) - 1)
+			}
+			return
+		}
+	}
+}
+
+func (w *window) openCurrent() {
+	if w.repo == nil || len(w.files) == 0 {
+		return
+	}
+	cur := w.currentFile.Peek()
+	if cur < 0 || cur >= len(w.files) {
+		cur = 0
+	}
+	f := w.files[cur]
+	line := 1
+	if f.diffState != nil {
+		line = f.diffState.CursorPos().Line + 1
+	}
+	abs := filepath.Join(w.repo.Root, filepath.FromSlash(f.Path))
+	go openEditor(w.settingsSnapshot().EditorCommand, w.repo.Root, abs, line)
+}
+
+func buildSingleHunkPatch(path, oldText, newText string, h editor.DiffHunk) string {
+	oldLines := splitLines(oldText)
+	newLines := splitLines(newText)
+	oStart := max(0, min(h.OldStart, len(oldLines)))
+	oEnd := max(oStart, min(h.OldEnd, len(oldLines)))
+	nStart := max(0, min(h.NewStart, len(newLines)))
+	nEnd := max(nStart, min(h.NewEnd, len(newLines)))
+	ctxBefore := min(3, min(oStart, nStart))
+	ctxAfter := min(3, min(len(oldLines)-oEnd, len(newLines)-nEnd))
+	hOldStart := oStart - ctxBefore
+	hOldEnd := oEnd + ctxAfter
+	hNewStart := nStart - ctxBefore
+	hNewEnd := nEnd + ctxAfter
+	oldCount := hOldEnd - hOldStart
+	newCount := hNewEnd - hNewStart
+	oldHdr := hOldStart + 1
+	if oldCount == 0 {
+		oldHdr = hOldStart
+	}
+	newHdr := hNewStart + 1
+	if newCount == 0 {
+		newHdr = hNewStart
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "--- a/%s\n+++ b/%s\n@@ -%d,%d +%d,%d @@\n",
+		path, path, oldHdr, oldCount, newHdr, newCount)
+	for i := hOldStart; i < oStart; i++ {
+		b.WriteByte(' ')
+		b.WriteString(oldLines[i])
+		b.WriteByte('\n')
+	}
+	for i := oStart; i < oEnd; i++ {
+		b.WriteByte('-')
+		b.WriteString(oldLines[i])
+		b.WriteByte('\n')
+	}
+	for i := nStart; i < nEnd; i++ {
+		b.WriteByte('+')
+		b.WriteString(newLines[i])
+		b.WriteByte('\n')
+	}
+	for i := oEnd; i < hOldEnd; i++ {
+		b.WriteByte(' ')
+		b.WriteString(oldLines[i])
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func (w *window) stageHunk(f *fileState, h editor.DiffHunk) {
+	if w.repo == nil || f == nil {
+		return
+	}
+	oldText := f.oldText
+	newText := f.newText
+	if f.diffState != nil {
+		if f.diffState.Old != nil {
+			oldText = f.diffState.Old.String()
+		}
+		if f.diffState.New != nil {
+			newText = f.diffState.New.String()
+		}
+	}
+	patch := buildSingleHunkPatch(f.Path, oldText, newText, h)
+	go func() {
+		err := w.repo.StagePatch(patch)
+		w.postUI(func() {
+			if err != nil {
+				w.toast("Stage hunk failed: " + err.Error())
+				return
+			}
+			w.toast("Staged hunk in " + f.Path)
+			w.refresh()
+		})
+	}()
+}
+
+func (w *window) unstageHunk(f *fileState, h editor.DiffHunk) {
+	if w.repo == nil || f == nil {
+		return
+	}
+	oldText := f.oldText
+	newText := f.newText
+	if f.diffState != nil {
+		if f.diffState.Old != nil {
+			oldText = f.diffState.Old.String()
+		}
+		if f.diffState.New != nil {
+			newText = f.diffState.New.String()
+		}
+	}
+	patch := buildSingleHunkPatch(f.Path, oldText, newText, h)
+	go func() {
+		err := w.repo.UnstagePatch(patch)
+		w.postUI(func() {
+			if err != nil {
+				w.toast("Unstage hunk failed: " + err.Error())
+				return
+			}
+			w.toast("Unstaged hunk in " + f.Path)
+			w.refresh()
+		})
+	}()
+}
+
+var _ = strings.TrimSpace

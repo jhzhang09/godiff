@@ -42,6 +42,7 @@ func buildMenu() *mygo.Menu {
 			mygo.Separator(),
 			{Label: "Open Config File…", Accelerator: "CmdOrCtrl+,", Click: func(*mygo.MenuItem, *mygo.Window) { openConfig() }},
 			{Label: "Install Command Line Tool…", Hidden: runtime.GOOS == "windows", Click: func(*mygo.MenuItem, *mygo.Window) { installCLI() }},
+			{Label: "Install Agent Skill…", Click: func(*mygo.MenuItem, *mygo.Window) { installAgentSkill() }},
 			mygo.Separator(),
 			{Role: mygo.RoleServices},
 			mygo.Separator(),
@@ -56,10 +57,16 @@ func buildMenu() *mygo.Menu {
 			{Label: "Open Recent", Submenu: recentMenuItems()},
 			{Label: "Open Commit…", Accelerator: "CmdOrCtrl+Shift+C", Click: inWindow(func(w *window) { w.openDialog(dialogCommit) })},
 			{Label: "Open Branch…", Click: inWindow(func(w *window) { w.openDialog(dialogBranch) })},
+			{Label: "Open Range…", Click: inWindow(func(w *window) { w.openDialog(dialogRange) })},
 			{Label: "Open Pull Request…", Click: inWindow(func(w *window) { w.openDialog(dialogPull) })},
+			{Label: "Open Merge Request…", Click: inWindow(func(w *window) { w.openDialog(dialogMerge) })},
+			{Label: "Open Plan…", Click: inWindow(func(w *window) { w.openPlanDialog() })},
+			mygo.Separator(),
+			{Label: "Save File", Accelerator: "CmdOrCtrl+S", Click: inWindow(func(w *window) { w.saveAll() })},
+			{Label: "Export Shareable HTML…", Click: inWindow(func(w *window) { w.exportShareDialog() })},
 			mygo.Separator(),
 			{Label: "Commit…", Accelerator: "CmdOrCtrl+Shift+Enter", Click: inWindow(func(w *window) {
-				if w.source.kind == sourceWorkingTree && !w.commitOpen && len(w.files) > 0 {
+				if w.source.kind == sourceWorkingTree && !w.commitOpen.Peek() && len(w.files) > 0 {
 					w.toggleCommit()
 				}
 			})},
@@ -77,19 +84,20 @@ func buildMenu() *mygo.Menu {
 			{Role: mygo.RolePaste},
 			{Role: mygo.RoleSelectAll},
 			mygo.Separator(),
-			{Label: "Find in Diffs", Accelerator: "CmdOrCtrl+F", Click: inWindow(func(w *window) { w.finding = true })},
-			{Label: "Filter Files", Accelerator: "CmdOrCtrl+P", Click: inWindow(func(w *window) { w.focusFilter() })},
+			{Label: "Find in Diffs", Accelerator: "CmdOrCtrl+F", Click: inWindow(func(w *window) { w.finding.Set(true) })},
+			{Label: "Filter Files", Accelerator: "CmdOrCtrl+P", Click: inWindow(func(w *window) { w.sidebarShown.Set(true); w.tab.Set(0) })},
 			mygo.Separator(),
 			{Label: "Copy Review Comments", Accelerator: "CmdOrCtrl+Shift+M", Click: inWindow(func(w *window) { w.copyComments() })},
 		}},
 		{Label: "View", Submenu: []*mygo.MenuItem{
-			{Label: "Command Bar…", Accelerator: "CmdOrCtrl+K", Click: inWindow(func(w *window) { w.paletteOpen = !w.paletteOpen })},
+			{Label: "Command Bar…", Accelerator: "CmdOrCtrl+K", Click: inWindow(func(w *window) { w.cmdState.Open.Update(func(v bool) bool { return !v }) })},
 			{Label: "Toggle Sidebar", Accelerator: "CmdOrCtrl+Shift+B", Click: inWindow(func(w *window) { w.toggleSidebar() })},
-			{Label: "Files", Accelerator: "CmdOrCtrl+1", Click: inWindow(func(w *window) { w.tab, w.sidebarShown = 0, true })},
-			{Label: "History", Accelerator: "CmdOrCtrl+2", Click: inWindow(func(w *window) { w.tab, w.sidebarShown = 1, true })},
+			{Label: "Files", Accelerator: "CmdOrCtrl+1", Click: inWindow(func(w *window) { w.tab.Set(0); w.sidebarShown.Set(true) })},
+			{Label: "History", Accelerator: "CmdOrCtrl+2", Click: inWindow(func(w *window) { w.tab.Set(1); w.sidebarShown.Set(true) })},
 			{Label: "Pull Requests", Accelerator: "CmdOrCtrl+3", Click: inWindow(func(w *window) { w.showPulls() })},
 			mygo.Separator(),
 			{Label: "Review with AI", Accelerator: "CmdOrCtrl+Shift+I", Click: inWindow(func(w *window) { w.reviewWithAI() })},
+			{Label: "AI Walkthrough", Accelerator: "CmdOrCtrl+Shift+W", Click: inWindow(func(w *window) { w.walkthroughMode.Update(func(v bool) bool { return !v }) })},
 			{Label: "Group Files", Submenu: []*mygo.MenuItem{
 				{Label: "Not at All", Click: inWindow(func(w *window) { w.chooseGrouping(groupNone) })},
 				{Label: "By Kind", Click: inWindow(func(w *window) { w.chooseGrouping(groupKind) })},
@@ -108,6 +116,12 @@ func buildMenu() *mygo.Menu {
 				{ID: "wrap", Label: "Word Wrap", Type: mygo.MenuItemCheckbox, Checked: s.WordWrap, Click: func(*mygo.MenuItem, *mygo.Window) { toggleWrap() }},
 				{ID: "whitespace", Label: "Show Whitespace", Type: mygo.MenuItemCheckbox, Checked: s.ShowWhitespace, Click: func(*mygo.MenuItem, *mygo.Window) {
 					cfg.Update(func(s *Settings) { s.ShowWhitespace = !s.ShowWhitespace })
+				}},
+				{ID: "expandUnchanged", Label: "Expand Unchanged Lines", Type: mygo.MenuItemCheckbox, Checked: s.ExpandUnchanged, Click: func(*mygo.MenuItem, *mygo.Window) {
+					cfg.Update(func(s *Settings) { s.ExpandUnchanged = !s.ExpandUnchanged })
+				}},
+				{ID: "splitStaged", Label: "Split Staged & Unstaged", Type: mygo.MenuItemCheckbox, Checked: s.SplitStagedUnstaged, Click: func(*mygo.MenuItem, *mygo.Window) {
+					cfg.Update(func(s *Settings) { s.SplitStagedUnstaged = !s.SplitStagedUnstaged })
 				}},
 				mygo.Separator(),
 				{Label: "Collapse All Files", Click: inWindow(func(w *window) { w.setAllCollapsed(true) })},
@@ -135,7 +149,7 @@ func buildMenu() *mygo.Menu {
 		}},
 		{Role: mygo.RoleWindowMenu},
 		{Role: mygo.RoleHelp, Submenu: []*mygo.MenuItem{
-			{Label: "Keyboard Shortcuts", Click: inWindow(func(w *window) { w.help = true })},
+			{Label: "Keyboard Shortcuts", Click: inWindow(func(w *window) { w.helpOpen.Set(true) })},
 		}},
 	})
 	return appMenu
@@ -155,6 +169,8 @@ func syncMenu(s Settings) {
 	set("unified", s.DiffStyle == "unified")
 	set("wrap", s.WordWrap)
 	set("whitespace", s.ShowWhitespace)
+	set("expandUnchanged", s.ExpandUnchanged)
+	set("splitStaged", s.SplitStagedUnstaged)
 	set("copyOnClose", s.CopyCommentsOnClose)
 	set("theme-system", s.Theme == "system")
 	set("theme-light", s.Theme == "light")

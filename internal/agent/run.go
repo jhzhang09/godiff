@@ -25,12 +25,45 @@ const timeout = 20 * time.Minute
 // Run asks an agent to review a change, reporting what it does as it goes,
 // and returns its analysis.
 func Run(ctx context.Context, a Agent, req Request, progress func(string)) (*Analysis, error) {
+	structured, final, model, err := runWithSchema(ctx, a, req, schema, systemPrompt, progress)
+	if err != nil {
+		return nil, err
+	}
+	if progress != nil {
+		progress("Organizing the review…")
+	}
+	var an *Analysis
+	if structured != nil {
+		var parsed Analysis
+		if err = json.Unmarshal(structured, &parsed); err == nil {
+			an, err = fit(&parsed, req.Files)
+		}
+	} else {
+		an, err = parse(final, req.Files)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", a.Label, err)
+	}
+	an.Agent = a.Name
+	an.Model = model
+	an.GeneratedAt = time.Now()
+	return an, nil
+}
+
+func runWithSchema(
+	ctx context.Context,
+	a Agent,
+	req Request,
+	jsonSchema string,
+	buildSystem func(*Request, string, bool) string,
+	progress func(string),
+) (json.RawMessage, string, string, error) {
 	if progress == nil {
 		progress = func(string) {}
 	}
 	bin, err := shellenv.LookPath(a.Name)
 	if err != nil {
-		return nil, fmt.Errorf("%s is not installed: %s was not found in your PATH", a.Label, a.Name)
+		return nil, "", "", fmt.Errorf("%s is not installed: %s was not found in your PATH", a.Label, a.Name)
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -46,7 +79,7 @@ func Run(ctx context.Context, a Agent, req Request, progress func(string)) (*Ana
 		}
 		f, err := os.CreateTemp(dir, "godiff-review-*.patch")
 		if err != nil {
-			return nil, err
+			return nil, "", "", err
 		}
 		patchPath = f.Name()
 		f.WriteString(diffs(req.Files))
@@ -55,15 +88,16 @@ func Run(ctx context.Context, a Agent, req Request, progress func(string)) (*Ana
 	}
 
 	r := &runner{agent: a, req: &req, progress: progress, model: req.Model}
-	system := systemPrompt(&req, patchPath, a.Name != "claude" && a.Name != "codex")
+	system := buildSystem(&req, patchPath, a.Name != "claude" && a.Name != "codex")
 	user := userPrompt(&req, inline)
 	var args, env []string
 	stdin := system + "\n\n" + user
 	switch a.Name {
 	case "claude":
 		stdin = user
-		args = []string{"-p", "--output-format", "stream-json", "--verbose",
-			"--system-prompt", system, "--json-schema", schema,
+		args = []string{"-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+			"--settings", `{"disableAllHooks":true}`,
+			"--system-prompt", system, "--json-schema", jsonSchema,
 			"--permission-mode", "dontAsk", "--no-session-persistence", "--strict-mcp-config",
 			"--allowedTools", "Read", "Grep", "Glob", "Bash(git show:*)", "Bash(git log:*)", "Bash(git diff:*)",
 			"--disallowedTools", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Task"}
@@ -76,14 +110,14 @@ func Run(ctx context.Context, a Agent, req Request, progress func(string)) (*Ana
 	case "codex":
 		schemaFile, err := os.CreateTemp("", "godiff-schema-*.json")
 		if err != nil {
-			return nil, err
+			return nil, "", "", err
 		}
-		schemaFile.WriteString(schema)
+		schemaFile.WriteString(jsonSchema)
 		schemaFile.Close()
 		defer os.Remove(schemaFile.Name())
 		last, err := os.CreateTemp("", "godiff-answer-*.txt")
 		if err != nil {
-			return nil, err
+			return nil, "", "", err
 		}
 		last.Close()
 		defer os.Remove(last.Name())
@@ -118,7 +152,7 @@ func Run(ctx context.Context, a Agent, req Request, progress func(string)) (*Ana
 			args = append(args, "--model", req.Model)
 		}
 	default:
-		return nil, fmt.Errorf("unknown agent %s", a.Name)
+		return nil, "", "", fmt.Errorf("unknown agent %s", a.Name)
 	}
 
 	cmd := exec.CommandContext(ctx, bin, args...)
@@ -131,11 +165,11 @@ func Run(ctx context.Context, a Agent, req Request, progress func(string)) (*Ana
 	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, err
+		return nil, "", "", err
 	}
 	progress("Starting " + a.Label + "…")
 	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("could not start %s: %w", a.Label, err)
+		return nil, "", "", fmt.Errorf("could not start %s: %w", a.Label, err)
 	}
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 0, 1<<20), 64<<20)
@@ -146,45 +180,35 @@ func Run(ctx context.Context, a Agent, req Request, progress func(string)) (*Ana
 	waitErr := cmd.Wait()
 	if ctx.Err() != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return nil, fmt.Errorf("%s took over %v", a.Label, timeout)
+			return nil, "", "", fmt.Errorf("%s took over %v", a.Label, timeout)
 		}
-		return nil, context.Canceled
+		return nil, "", "", context.Canceled
 	}
 	if r.lastFile != "" {
 		if data, err := os.ReadFile(r.lastFile); err == nil && len(bytes.TrimSpace(data)) > 0 {
 			r.final = string(data)
 		}
 	}
+	if r.err != "" && r.structured == nil {
+		return nil, "", "", fmt.Errorf("%s failed: %s", a.Label, r.err)
+	}
 	if r.structured == nil && strings.TrimSpace(r.final) == "" {
-		msg := r.err
-		if msg == "" {
-			msg = lastLine(stderr.String())
-		}
+		msg := lastLine(stderr.String())
 		if msg == "" && waitErr != nil {
 			msg = waitErr.Error()
 		}
 		if msg == "" {
 			msg = "it answered nothing"
 		}
-		return nil, fmt.Errorf("%s failed: %s", a.Label, msg)
+		return nil, "", "", fmt.Errorf("%s failed: %s", a.Label, msg)
 	}
-	progress("Organizing the review…")
-	var an *Analysis
-	if r.structured != nil {
-		var parsed Analysis
-		if err = json.Unmarshal(r.structured, &parsed); err == nil {
-			an, err = fit(&parsed, req.Files)
+	if waitErr != nil && r.structured == nil {
+		// Non-zero exit with only non-JSON output or partial text.
+		if msg := lastLine(stderr.String()); msg != "" && extractJSON(r.final) == "" {
+			return nil, "", "", fmt.Errorf("%s failed: %s", a.Label, msg)
 		}
-	} else {
-		an, err = parse(r.final, req.Files)
 	}
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", a.Label, err)
-	}
-	an.Agent = a.Name
-	an.Model = r.model
-	an.GeneratedAt = time.Now()
-	return an, nil
+	return r.structured, r.final, r.model, nil
 }
 
 // runner reads an agent's stream of JSON lines.
@@ -220,9 +244,17 @@ func (r *runner) line(data []byte) {
 
 func (r *runner) claude(data []byte) {
 	var ev struct {
-		Type    string `json:"type"`
-		Subtype string `json:"subtype"`
-		Model   string `json:"model"`
+		Type     string `json:"type"`
+		Subtype  string `json:"subtype"`
+		HookName string `json:"hook_name"`
+		Model    string `json:"model"`
+		Event    struct {
+			Type         string `json:"type"`
+			ContentBlock struct {
+				Type string `json:"type"`
+				Name string `json:"name"`
+			} `json:"content_block"`
+		} `json:"event"`
 		Message struct {
 			Content []struct {
 				Type  string          `json:"type"`
@@ -233,6 +265,7 @@ func (r *runner) claude(data []byte) {
 		} `json:"message"`
 		IsError    bool            `json:"is_error"`
 		Result     string          `json:"result"`
+		Errors     []string        `json:"errors"`
 		Structured json.RawMessage `json:"structured_output"`
 	}
 	if json.Unmarshal(data, &ev) != nil {
@@ -240,8 +273,36 @@ func (r *runner) claude(data []byte) {
 	}
 	switch ev.Type {
 	case "system":
-		if ev.Subtype == "init" && ev.Model != "" {
-			r.model = ev.Model
+		switch ev.Subtype {
+		case "init":
+			if ev.Model != "" {
+				r.model = ev.Model
+				r.progress("Connected (" + shortModelName(ev.Model) + ")…")
+			} else {
+				r.progress("Connected…")
+			}
+		case "hook_started":
+			if ev.HookName != "" {
+				r.progress("Running hook " + ev.HookName + "…")
+			} else {
+				r.progress("Running hooks…")
+			}
+		}
+	case "stream_event":
+		switch ev.Event.Type {
+		case "message_start":
+			r.progress("Waiting for model…")
+		case "content_block_start":
+			switch ev.Event.ContentBlock.Type {
+			case "thinking":
+				r.progress("Thinking…")
+			case "tool_use":
+				if ev.Event.ContentBlock.Name != "" && ev.Event.ContentBlock.Name != "StructuredOutput" {
+					r.progress("Using " + ev.Event.ContentBlock.Name)
+				}
+			case "text":
+				r.progress("Writing response…")
+			}
 		}
 	case "assistant":
 		for _, c := range ev.Message.Content {
@@ -251,14 +312,21 @@ func (r *runner) claude(data []byte) {
 					r.progress(toolStep(c.Name, c.Input))
 				}
 			case "text":
-				r.progress("Thinking…")
+				if strings.HasPrefix(strings.TrimSpace(c.Text), "API Error:") && r.err == "" {
+					r.err = firstLine(c.Text)
+				} else {
+					r.progress("Writing response…")
+				}
 			case "thinking":
 				r.progress("Thinking…")
 			}
 		}
 	case "result":
 		if ev.IsError {
-			r.err = ev.Result
+			r.err = firstLine(ev.Result)
+			if r.err == "" && len(ev.Errors) > 0 {
+				r.err = firstLine(strings.Join(ev.Errors, "; "))
+			}
 			return
 		}
 		if len(ev.Structured) > 0 && string(ev.Structured) != "null" {
@@ -266,6 +334,19 @@ func (r *runner) claude(data []byte) {
 		}
 		r.final = ev.Result
 	}
+}
+
+func shortModelName(m string) string {
+	if i := strings.IndexByte(m, '['); i > 0 {
+		m = m[:i]
+	}
+	if _, after, ok := strings.Cut(m, "--"); ok && after != "" {
+		m = after
+	}
+	if _, after, ok := strings.Cut(m, "/"); ok && after != "" {
+		m = after
+	}
+	return m
 }
 
 func (r *runner) codex(data []byte) {
@@ -285,6 +366,10 @@ func (r *runner) codex(data []byte) {
 		return
 	}
 	switch ev.Type {
+	case "thread.started":
+		r.progress("Connected…")
+	case "turn.started":
+		r.progress("Thinking…")
 	case "item.started":
 		if ev.Item.Type == "command_execution" {
 			r.progress("Running " + shortCommand(ev.Item.Command))

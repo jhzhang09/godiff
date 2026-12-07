@@ -132,8 +132,9 @@ type Request struct {
 	// change: false when the change is of another revision.
 	Checkout bool
 	// Rev is the revision of the change's new side, for git show.
-	Rev   string
-	Model string
+	Rev          string
+	Model        string
+	CustomPrompt string
 }
 
 // schema is the analysis as a JSON Schema strict enough for structured

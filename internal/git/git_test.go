@@ -124,3 +124,56 @@ func TestWorkingTreeAndCommit(t *testing.T) {
 		t.Errorf("missing %q %v", data, err)
 	}
 }
+
+func TestRangeDiffAndSplit(t *testing.T) {
+	dir, r := newRepo(t)
+	write(t, dir, "a.txt", "one\n2\nthree\n")
+	gitIn(t, dir, "add", "a.txt")
+	gitIn(t, dir, "commit", "-q", "-m", "second")
+
+	base, head, three, ok := ParseRange("HEAD~1..HEAD")
+	if !ok || base != "HEAD~1" || head != "HEAD" || three {
+		t.Fatalf("ParseRange = %q %q %v %v", base, head, three, ok)
+	}
+	files, oldRev, newRev, err := r.RangeDiff("HEAD~1..HEAD", Options{})
+	if err != nil || len(files) != 1 || files[0].Path != "a.txt" || oldRev == "" || newRev == "" {
+		t.Fatalf("RangeDiff: files=%v old=%q new=%q err=%v", files, oldRev, newRev, err)
+	}
+
+	// Stage one change and leave another unstaged.
+	write(t, dir, "a.txt", "staged\n2\nthree\n")
+	if err := r.StageFile("a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "a.txt", "staged\n2\nunstaged\n")
+	write(t, dir, "untracked.txt", "hi\n")
+
+	split, err := r.WorkingTreeSplit(Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stagedCount, unstagedCount int
+	for _, f := range split {
+		switch f.Section {
+		case diff.SectionStaged:
+			stagedCount++
+		case diff.SectionUnstaged:
+			unstagedCount++
+		}
+	}
+	if stagedCount != 1 || unstagedCount != 2 {
+		t.Fatalf("split counts staged=%d unstaged=%d", stagedCount, unstagedCount)
+	}
+	if err := r.UnstageFile("a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	split, err = r.WorkingTreeSplit(Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range split {
+		if f.Section == diff.SectionStaged {
+			t.Fatalf("expected 0 staged files after unstage, got %+v", f)
+		}
+	}
+}

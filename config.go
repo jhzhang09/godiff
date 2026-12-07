@@ -26,18 +26,27 @@ type Settings struct {
 	// GithubToken reads and reviews pull requests; empty, the token of
 	// the GitHub CLI is used.
 	GithubToken string `json:"githubToken"`
+	// GitlabToken reads and reviews merge requests; empty, $GITLAB_TOKEN /
+	// $GL_TOKEN or the glab CLI token is used.
+	GitlabToken string `json:"gitlabToken"`
 	// AIAgent reviews changes: claude, codex, opencode or pi, or empty for
 	// the first installed. AIModel is the model it uses, of any of its
 	// providers, as the AI Review card chooses it; empty for its own
 	// default, which for OpenCode is the one its own interface starts
 	// with.
-	AIAgent              string `json:"aiAgent"`
-	AIModel              string `json:"aiModel"`
-	ReviewCommentsPrefix string `json:"reviewCommentsPrefix"`
-	SidebarPosition      string `json:"sidebarPosition"` // left or right
-	ShowWhitespace       bool   `json:"showWhitespace"`
-	Theme                string `json:"theme"` // system, light or dark
-	WordWrap             bool   `json:"wordWrap"`
+	AIAgent              string  `json:"aiAgent"`
+	AIModel              string  `json:"aiModel"`
+	WalkthroughPrompt    string  `json:"walkthroughPrompt"`
+	ReviewCommentsPrefix string  `json:"reviewCommentsPrefix"`
+	SidebarPosition      string  `json:"sidebarPosition"` // left or right
+	ShowWhitespace       bool    `json:"showWhitespace"`
+	ExpandUnchanged      bool    `json:"expandUnchanged"`
+	SplitStagedUnstaged  bool    `json:"splitStagedUnstaged"`
+	MarkdownPreview      bool    `json:"markdownPreview"`
+	MarkdownOpenAsDiff   bool    `json:"markdownOpenAsDiff"`
+	DiffSplitPercent     float32 `json:"diffSplitPercent"`
+	Theme                string  `json:"theme"` // system, light or dark
+	WordWrap             bool    `json:"wordWrap"`
 }
 
 func defaultSettings() Settings {
@@ -71,10 +80,27 @@ func (s *Settings) normalize() {
 		s.ReviewCommentsPrefix = d.ReviewCommentsPrefix
 	}
 	s.GithubToken = strings.TrimSpace(s.GithubToken)
+	s.GitlabToken = strings.TrimSpace(s.GitlabToken)
 	s.AIModel = strings.TrimSpace(s.AIModel)
+	if s.DiffSplitPercent < 0 || s.DiffSplitPercent > 100 {
+		s.DiffSplitPercent = 0
+	}
 	if _, ok := agent.ByName(s.AIAgent); !ok {
 		s.AIAgent = ""
 	}
+}
+
+// configDir returns the directory for godiff configuration and caches:
+// $GODIFF_CONFIG_DIR, else $XDG_CONFIG_HOME/godiff, else ~/.godiff.
+func configDir() string {
+	if d := strings.TrimSpace(os.Getenv("GODIFF_CONFIG_DIR")); d != "" {
+		return d
+	}
+	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
+		return filepath.Join(xdg, "godiff")
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".godiff")
 }
 
 // config holds the settings, shared by the windows, and keeps them in
@@ -91,8 +117,7 @@ type config struct {
 var cfg = newConfig()
 
 func newConfig() *config {
-	home, _ := os.UserHomeDir()
-	c := &config{path: filepath.Join(home, ".godiff", "godiff.jsonc"), settings: defaultSettings()}
+	c := &config{path: filepath.Join(configDir(), "godiff.jsonc"), settings: defaultSettings()}
 	c.load()
 	return c
 }
@@ -296,10 +321,17 @@ const maxRecent = 10
 var state = &store{}
 
 func (s *store) open() {
-	dir, err := mygo.App.Path(mygo.PathUserData)
-	if err != nil {
-		return
+	var dir string
+	if os.Getenv("GODIFF_CONFIG_DIR") != "" || os.Getenv("XDG_CONFIG_HOME") != "" {
+		dir = configDir()
+	} else {
+		var err error
+		dir, err = mygo.App.Path(mygo.PathUserData)
+		if err != nil {
+			dir = configDir()
+		}
 	}
+	os.MkdirAll(dir, 0o755)
 	s.path = filepath.Join(dir, "state.json")
 	if data, err := os.ReadFile(s.path); err == nil {
 		json.Unmarshal(data, &s.data)
