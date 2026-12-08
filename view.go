@@ -97,6 +97,17 @@ func (w *window) view() {
 				}
 			}},
 		)
+
+		// AI Fix confirmation
+		ui.AlertDialog(w.aiFixConfirmOpen, w.aiFixConfirmTitle, w.aiFixConfirmMsg,
+			ui.AlertButton{Label: w.t("commit.cancel"), OnClick: func() { w.aiFixConfirmAction = nil }},
+			ui.AlertButton{Label: w.t("ai.fix_confirm_btn"), OnClick: func() {
+				if fn := w.aiFixConfirmAction; fn != nil {
+					w.aiFixConfirmAction = nil
+					fn()
+				}
+			}},
+		)
 	})
 }
 
@@ -837,7 +848,7 @@ func (w *window) anyDialogOpen() bool {
 		w.repoSwitcherOpen, w.askAIOpen, w.commitPickerOpen, w.branchPopOpen,
 		w.submitOpen, w.mergePROpen, w.defOpen, w.discardOpen, w.unsavedDialog,
 		w.newBranchOpen, w.renameBranchOpen, w.stashSaveOpen, w.newTagOpen,
-		w.resetDialogOpen, w.discardFileOpen, w.gitConfirmOpen,
+		w.resetDialogOpen, w.discardFileOpen, w.gitConfirmOpen, w.aiFixConfirmOpen,
 	}
 	for _, sig := range sigs {
 		if sig != nil && sig.Peek() {

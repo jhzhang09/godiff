@@ -63,17 +63,21 @@ type aiJobState struct {
 }
 
 type aiSessionRuntime struct {
-	session      *AISession
-	filePath     string
-	legacyFiles  []string
-	reviewJob    aiJobState
-	tourJob      aiJobState
-	reviewFolded bool
-	allNotes     bool
+	session       *AISession
+	filePath      string
+	legacyFiles   []string
+	reviewJob     aiJobState
+	tourJob       aiJobState
+	fixJob        aiJobState
+	fixTarget     string
+	fixResult     *agent.FixResult
+	findingFilter int // 0=all, 1=critical only, 2=notes/suggestions only
+	reviewFolded  bool
+	allNotes      bool
 }
 
 func (rt *aiSessionRuntime) anyRunning() bool {
-	return rt != nil && (rt.reviewJob.running || rt.tourJob.running)
+	return rt != nil && (rt.reviewJob.running || rt.tourJob.running || rt.fixJob.running)
 }
 
 func (rt *aiSessionRuntime) hasArtifacts() bool {
@@ -440,8 +444,24 @@ func (w *window) runningAIJobCount() int {
 		if rt.tourJob.running {
 			n++
 		}
+		if rt.fixJob.running {
+			n++
+		}
 	}
 	return n
+}
+
+func (w *window) anyFixRunning() bool {
+	return w.activeRunningFix() != nil
+}
+
+func (w *window) activeRunningFix() *aiSessionRuntime {
+	for _, rt := range w.aiSessions {
+		if rt != nil && rt.fixJob.running {
+			return rt
+		}
+	}
+	return nil
 }
 
 func (w *window) activeAISession() *aiSessionRuntime {
@@ -588,10 +608,19 @@ func (w *window) selectAISession(id string) {
 	if rt == nil || rt.session == nil {
 		return
 	}
+	prevID := w.activeAISessionID.Peek()
 	w.commitOpen.Set(false)
 	w.tab.Set(3)
 	w.sidebarShown.Set(true)
 	w.activeAISessionID.Set(id)
+	if id != prevID {
+		if w.aiFindingSelSig != nil {
+			w.aiFindingSelSig.Set(0)
+		}
+		if w.aiReviewScroll != nil {
+			w.aiReviewScroll.ScrollTo(0, 0)
+		}
+	}
 
 	curMode := w.aiViewMode.Peek()
 	if curMode == aiModeReview && rt.session.Review == nil && !rt.reviewJob.running && (rt.session.Walkthrough != nil || rt.tourJob.running) {

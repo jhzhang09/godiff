@@ -161,9 +161,102 @@ func runWithSchema(
 	}
 
 	cmd := exec.CommandContext(ctx, bin, args...)
+	return executeAgentCommand(ctx, a, cmd, req.Dir, env, stdin, r, progress)
+}
+
+func runFixWithSchema(
+	ctx context.Context,
+	a Agent,
+	req FixRequest,
+	jsonSchema string,
+	system, user string,
+	progress func(string),
+) (json.RawMessage, string, string, error) {
+	if progress == nil {
+		progress = func(string) {}
+	}
+	bin, err := shellenv.LookPath(a.Name)
+	if err != nil {
+		return nil, "", "", fmt.Errorf("%s is not installed: %s was not found in your PATH", a.Label, a.Name)
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	r := &runner{agent: a, progress: progress, model: req.Model}
+	var args, env []string
+	stdin := system + "\n\n" + user
+	switch a.Name {
+	case "claude":
+		stdin = user
+		args = []string{"-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+			"--settings", `{"disableAllHooks":true}`,
+			"--system-prompt", system, "--json-schema", jsonSchema,
+			"--permission-mode", "acceptEdits", "--no-session-persistence", "--strict-mcp-config",
+			"--allowedTools", "Read", "Grep", "Glob", "Edit", "Write", "Bash",
+			"--disallowedTools", "WebFetch", "WebSearch"}
+		if req.Model != "" {
+			args = append(args, "--model", req.Model)
+		}
+	case "codex":
+		schemaFile, err := os.CreateTemp("", "godiff-fix-schema-*.json")
+		if err != nil {
+			return nil, "", "", err
+		}
+		schemaFile.WriteString(jsonSchema)
+		schemaFile.Close()
+		defer os.Remove(schemaFile.Name())
+		last, err := os.CreateTemp("", "godiff-fix-answer-*.txt")
+		if err != nil {
+			return nil, "", "", err
+		}
+		last.Close()
+		defer os.Remove(last.Name())
+		r.lastFile = last.Name()
+		args = []string{"exec", "--json", "--sandbox", "workspace-write", "--skip-git-repo-check", "--ephemeral",
+			"--color", "never", "--output-schema", schemaFile.Name(), "-o", last.Name(), "-C", req.Dir}
+		if req.Model != "" {
+			args = append(args, "-m", req.Model)
+		}
+		args = append(args, "-")
+	case "opencode":
+		args = []string{"run", "--format", "json"}
+		v2 := opencodeMajor(ctx, bin) >= 2
+		if model := opencodeModel(ctx, bin, req.Dir, req.Model, v2); model != "" {
+			args = append(args, "--model", model)
+			r.model = model
+		}
+	case "pi":
+		stdin = user
+		args = []string{"-p", "--mode", "json", "--no-session", "--tools", "read,grep,find,ls,edit,write,bash", "--append-system-prompt", system}
+		if req.Model != "" {
+			args = append(args, "--model", req.Model)
+		}
+	case "agy":
+		args = []string{"-p", "--output-format", "stream-json"}
+		if req.Model != "" {
+			args = append(args, "--model", req.Model)
+		}
+	default:
+		return nil, "", "", fmt.Errorf("unknown agent %s", a.Name)
+	}
+
+	cmd := exec.CommandContext(ctx, bin, args...)
+	return executeAgentCommand(ctx, a, cmd, req.Dir, env, stdin, r, progress)
+}
+
+func executeAgentCommand(
+	ctx context.Context,
+	a Agent,
+	cmd *exec.Cmd,
+	dir string,
+	env []string,
+	stdin string,
+	r *runner,
+	progress func(string),
+) (json.RawMessage, string, string, error) {
 	proc.HideConsole(cmd)
 	proc.KillGroup(cmd)
-	cmd.Dir = req.Dir
+	cmd.Dir = dir
 	cmd.Env = append(shellenv.Environ(), env...)
 	cmd.Stdin = strings.NewReader(stdin)
 	var stderr tail

@@ -194,6 +194,10 @@ type window struct {
 	gitConfirmTitle         *ui.Signal[string]
 	gitConfirmMsg           *ui.Signal[string]
 	gitConfirmAction        func()
+	aiFixConfirmOpen        *ui.Signal[bool]
+	aiFixConfirmTitle       *ui.Signal[string]
+	aiFixConfirmMsg         *ui.Signal[string]
+	aiFixConfirmAction      func()
 	renameBranchOpen        *ui.Signal[bool]
 	renameBranchOld         *ui.Signal[string]
 	renameBranchNew         *ui.Signal[string]
@@ -257,6 +261,8 @@ type window struct {
 	autoWalkthrough bool
 	expandedMD      *ui.Signal[*fileState]
 	reviewScroll    *ui.ScrollState
+	aiReviewScroll  *ui.ScrollState
+	aiFindingSelSig *ui.Signal[int]
 	themeTick       *ui.Signal[int]
 	themesApplied   bool
 
@@ -342,6 +348,7 @@ type window struct {
 	noteSel    int
 	noteSelSig *ui.Signal[int]
 	reviewEl   ui.Element
+	aiReviewEl ui.Element
 
 	// Test synchronization
 	holdMu sync.Mutex
@@ -451,6 +458,9 @@ func newWindow(repo *git.Repo, src source) *window {
 		gitConfirmOpen:          ui.NewSignal(false),
 		gitConfirmTitle:         ui.NewSignal(""),
 		gitConfirmMsg:           ui.NewSignal(""),
+		aiFixConfirmOpen:        ui.NewSignal(false),
+		aiFixConfirmTitle:       ui.NewSignal(""),
+		aiFixConfirmMsg:         ui.NewSignal(""),
 		renameBranchOpen:        ui.NewSignal(false),
 		renameBranchOld:         ui.NewSignal(""),
 		renameBranchNew:         ui.NewSignal(""),
@@ -505,6 +515,8 @@ func newWindow(repo *git.Repo, src source) *window {
 		copiedAtSig:     ui.NewSignal(time.Time{}),
 		expandedMD:      ui.NewSignal[*fileState](nil),
 		reviewScroll:    ui.NewScrollState(),
+		aiReviewScroll:  ui.NewScrollState(),
+		aiFindingSelSig: ui.NewSignal(0),
 		themeTick:       ui.NewSignal(0),
 
 		defOpen:    ui.NewSignal(false),
@@ -1548,6 +1560,40 @@ func (w *window) setViewed(f *fileState, v bool) {
 	w.viewedTick.Update(func(n int) int { return n + 1 })
 }
 
+func (w *window) setGroupViewed(members []int, v bool) {
+	if w.viewed == nil {
+		w.viewed = map[string]string{}
+	}
+	changed := false
+	for _, fi := range members {
+		if fi < 0 || fi >= len(w.files) {
+			continue
+		}
+		f := w.files[fi]
+		if f == nil || f.File == nil || f.Directory {
+			continue
+		}
+		if v {
+			w.viewed[f.Path] = f.Fingerprint
+			f.collapsed.Set(true)
+		} else {
+			delete(w.viewed, f.Path)
+			f.collapsed.Set(false)
+		}
+		if w.repo != nil {
+			fp := ""
+			if v {
+				fp = f.Fingerprint
+			}
+			state.setViewed(viewedKey(w.repo.Root, w.source), f.Path, fp)
+		}
+		changed = true
+	}
+	if changed {
+		w.viewedTick.Update(func(n int) int { return n + 1 })
+	}
+}
+
 func (w *window) setAllCollapsed(collapsed bool) {
 	for _, f := range w.files {
 		f.collapsed.Set(collapsed)
@@ -1755,6 +1801,31 @@ func lineNearHunks(f *fileState, line int) bool {
 	return false
 }
 
+func (w *window) activeDiffScroll() (*ui.ScrollState, ui.Element) {
+	if w.tab != nil && w.tab.Peek() == 3 && w.aiViewMode != nil && w.aiViewMode.Peek() == aiModeReview && w.aiReviewEl.Valid() {
+		return w.aiReviewScroll, w.aiReviewEl
+	}
+	return w.reviewScroll, w.reviewEl
+}
+
+func (w *window) scrollAIReviewToTop() {
+	if w.aiFindingSelSig != nil {
+		w.aiFindingSelSig.Set(0)
+	}
+	if rt := w.activeAISession(); rt != nil && rt.reviewFolded {
+		rt.reviewFolded = false
+		w.bumpAITick()
+	}
+	if w.aiReviewScroll != nil {
+		w.aiReviewScroll.ScrollTo(0, 0)
+		if w.ctx != nil {
+			w.ctx.Post(func() {
+				w.aiReviewScroll.ScrollTo(0, 0)
+			})
+		}
+	}
+}
+
 func (w *window) jumpToFileLine(path string, line int) {
 	w.jumpToFileSideLine(path, sideNew, line)
 }
@@ -1779,23 +1850,27 @@ func (w *window) jumpToFileSideLine(path string, sd side, line int) {
 				ln := line - 1
 				f.diffState.SetSelectedLines(editor.DiffLineRange{Side: diffSide, Start: ln, End: ln}, true)
 			}
-			if f.cardEl.Valid() {
+			sc, el := w.activeDiffScroll()
+			if line <= 0 && f.cardEl.Valid() && el.Valid() && sc != nil {
+				cardTop := f.cardEl.Bounds().Y - el.Bounds().Y + sc.Y()
+				sc.ScrollTo(0, max(0, cardTop-12))
+			} else if f.cardEl.Valid() {
 				f.cardEl.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Start})
 			}
-			if f.diffState != nil && line > 0 && w.reviewScroll != nil {
+			if f.diffState != nil && line > 0 && sc != nil {
 				ds := f.diffState
 				ln := line - 1
 				cardEl := f.cardEl
 				if c := w.ctx; c != nil {
 					c.Post(func() {
 						top := ds.LineTop(diffSide, ln)
-						if cardEl.Valid() && w.reviewEl.Valid() {
-							cardTop := cardEl.Bounds().Y - w.reviewEl.Bounds().Y + w.reviewScroll.Y()
+						if cardEl.Valid() && el.Valid() {
+							cardTop := cardEl.Bounds().Y - el.Bounds().Y + sc.Y()
 							headerH := float32(42)
 							targetY := max(0, cardTop+headerH+float32(top)-80)
-							w.reviewScroll.ScrollTo(0, targetY)
+							sc.ScrollTo(0, targetY)
 						} else if top > 80 {
-							w.reviewScroll.ScrollTo(0, max(0, w.reviewScroll.Y()+float32(top)-100))
+							sc.ScrollTo(0, max(0, sc.Y()+float32(top)-100))
 						}
 					})
 				}

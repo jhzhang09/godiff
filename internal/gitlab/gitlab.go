@@ -124,18 +124,25 @@ func (c *Client) httpClient() *http.Client {
 	if c.HTTP != nil {
 		return c.HTTP
 	}
-	return &http.Client{Timeout: 30 * time.Second}
+	return &http.Client{
+		Timeout: 30 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			if len(via) > 0 && !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+				req.Header.Del("PRIVATE-TOKEN")
+			}
+			return nil
+		},
+	}
 }
 
 func (c *Client) apiRoot() string {
 	if BaseURL != "" {
 		return strings.TrimRight(BaseURL, "/")
 	}
-	h := c.Host
-	if h == "" {
-		h = "gitlab.com"
-	}
-	return "https://" + h + "/api/v4"
+	return "https://" + NormalizeHost(c.Host) + "/api/v4"
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body, out any) error {

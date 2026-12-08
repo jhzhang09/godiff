@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/egoist/godiff/internal/agent"
+	"github.com/egoist/godiff/internal/gitlab"
 	"github.com/egoist/mygo"
 )
 
@@ -63,6 +64,64 @@ func (c CodeThemeSpec) For(dark bool) string {
 	return c.Single
 }
 
+// HostTokens stores per-host tokens as canonical JSON so Settings remains comparable.
+type HostTokens string
+
+// Map returns a copy of the host-to-token map.
+func (h HostTokens) Map() map[string]string {
+	if h == "" {
+		return nil
+	}
+	var m map[string]string
+	if json.Unmarshal([]byte(h), &m) != nil || len(m) == 0 {
+		return nil
+	}
+	return m
+}
+
+func makeHostTokens(m map[string]string) HostTokens {
+	if len(m) == 0 {
+		return ""
+	}
+	clean := make(map[string]string, len(m))
+	for k, v := range m {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			continue
+		}
+		clean[gitlab.NormalizeHost(k)] = v
+	}
+	if len(clean) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(clean)
+	if err != nil {
+		return ""
+	}
+	return HostTokens(b)
+}
+
+func (h HostTokens) MarshalJSON() ([]byte, error) {
+	m := h.Map()
+	if len(m) == 0 {
+		return []byte("null"), nil
+	}
+	return json.Marshal(m)
+}
+
+func (h *HostTokens) UnmarshalJSON(data []byte) error {
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		*h = ""
+		return nil
+	}
+	var m map[string]string
+	if err := json.Unmarshal(data, &m); err != nil {
+		return err
+	}
+	*h = makeHostTokens(m)
+	return nil
+}
+
 // Settings are the user's preferences, in ~/.godiff/godiff.jsonc as
 // codiff keeps its own in ~/.codiff/codiff.jsonc.
 type Settings struct {
@@ -74,9 +133,11 @@ type Settings struct {
 	// GithubToken reads and reviews pull requests; empty, the token of
 	// the GitHub CLI is used.
 	GithubToken string `json:"githubToken"`
-	// GitlabToken reads and reviews merge requests; empty, $GITLAB_TOKEN /
-	// $GL_TOKEN or the glab CLI token is used.
-	GitlabToken string `json:"gitlabToken"`
+	// GitlabToken reads and reviews merge requests on gitlab.com; empty,
+	// $GITLAB_TOKEN / $GL_TOKEN or the glab CLI token is used.
+	// GitlabTokens stores per-host GitLab tokens keyed by normalized hostname.
+	GitlabToken  string     `json:"gitlabToken"`
+	GitlabTokens HostTokens `json:"gitlabTokens,omitempty"`
 	// AIAgent reviews changes: claude, codex, opencode or pi, or empty for
 	// the first installed. AIModel is the model it uses, of any of its
 	// providers, as the AI Review card chooses it; empty for its own
@@ -144,6 +205,7 @@ func (s *Settings) normalize() {
 	}
 	s.GithubToken = strings.TrimSpace(s.GithubToken)
 	s.GitlabToken = strings.TrimSpace(s.GitlabToken)
+	s.GitlabTokens = makeHostTokens(s.GitlabTokens.Map())
 	s.AIModel = strings.TrimSpace(s.AIModel)
 	if s.DiffSplitPercent < 0 || s.DiffSplitPercent > 100 {
 		s.DiffSplitPercent = 0
@@ -151,6 +213,47 @@ func (s *Settings) normalize() {
 	if _, ok := agent.ByName(s.AIAgent); !ok {
 		s.AIAgent = ""
 	}
+}
+
+// GitlabTokenForHost returns the configured token for host, falling back to
+// the legacy GitlabToken only for gitlab.com.
+func (s Settings) GitlabTokenForHost(host string) string {
+	h := gitlab.NormalizeHost(host)
+	if t := strings.TrimSpace(s.GitlabTokens.Map()[h]); t != "" {
+		return t
+	}
+	if h == "gitlab.com" {
+		return strings.TrimSpace(s.GitlabToken)
+	}
+	return ""
+}
+
+// SetGitlabTokenForHost stores the token for host without overwriting tokens
+// belonging to other GitLab hosts.
+func (s *Settings) SetGitlabTokenForHost(host, token string) {
+	h := gitlab.NormalizeHost(host)
+	tok := strings.TrimSpace(token)
+	m := s.GitlabTokens.Map()
+	if h == "gitlab.com" {
+		s.GitlabToken = tok
+		if m != nil {
+			delete(m, "gitlab.com")
+			s.GitlabTokens = makeHostTokens(m)
+		}
+		return
+	}
+	if tok == "" {
+		if m != nil {
+			delete(m, h)
+			s.GitlabTokens = makeHostTokens(m)
+		}
+		return
+	}
+	if m == nil {
+		m = map[string]string{}
+	}
+	m[h] = tok
+	s.GitlabTokens = makeHostTokens(m)
 }
 
 // configDir returns the directory for godiff configuration and caches:

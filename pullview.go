@@ -642,9 +642,13 @@ func (w *window) threadCard(f *fileState, th *github.Thread) {
 				}, func() {
 					if strings.Contains(cm.Body, "```suggestion") {
 						var applyFn func(string)
-						if w.repo != nil && th.Line > 0 {
+						if w.repo != nil && th.Line > 0 && !th.Outdated && th.Side != github.Left {
+							firstLine := th.Line
+							if th.StartLine > 0 && th.StartLine <= th.Line {
+								firstLine = th.StartLine
+							}
 							applyFn = func(rep string) {
-								w.applySuggestionToFile(th.Path, th.Line, th.Line, rep)
+								_ = w.applySuggestionToFile(f, th.Path, firstLine, th.Line, rep)
 							}
 						}
 						w.renderCommentBody(pal, cm.Body, applyFn)

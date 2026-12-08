@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -263,30 +264,136 @@ func (w *window) renderCommentBody(pal *palette, body string, onApply func(sugge
 	})
 }
 
-func (w *window) applySuggestionToFile(path string, firstLine, lastLine int, replacement string) {
+func stripCR(line string) string {
+	return strings.TrimSuffix(line, "\r")
+}
+
+func expectedSuggestionContext(f *fileState, firstLine, lastLine int) (expected []string, before string, hasBefore bool, after string, hasAfter bool, totalLines int, ok bool) {
+	if f == nil || firstLine <= 0 || lastLine < firstLine {
+		return nil, "", false, "", false, 0, false
+	}
+	if len(f.newLines) > 0 && lastLine <= len(f.newLines) {
+		expected = slices.Clone(f.newLines[firstLine-1 : lastLine])
+		if firstLine > 1 {
+			before = f.newLines[firstLine-2]
+			hasBefore = true
+		}
+		if lastLine < len(f.newLines) {
+			after = f.newLines[lastLine]
+			hasAfter = true
+		}
+		return expected, before, hasBefore, after, hasAfter, len(f.newLines), true
+	}
+	if f.File == nil || len(f.Hunks) == 0 {
+		return nil, "", false, "", false, 0, false
+	}
+	byLine := make(map[int]string)
+	for _, h := range f.Hunks {
+		for _, l := range h.Lines {
+			if l.Kind != diff.Del && l.New > 0 {
+				byLine[l.New] = l.Text
+			}
+		}
+	}
+	expected = make([]string, 0, lastLine-firstLine+1)
+	for ln := firstLine; ln <= lastLine; ln++ {
+		txt, found := byLine[ln]
+		if !found {
+			return nil, "", false, "", false, 0, false
+		}
+		expected = append(expected, txt)
+	}
+	if b, found := byLine[firstLine-1]; found {
+		before = b
+		hasBefore = true
+	}
+	if a, found := byLine[lastLine+1]; found {
+		after = a
+		hasAfter = true
+	}
+	return expected, before, hasBefore, after, hasAfter, 0, true
+}
+
+func (w *window) applySuggestionToFile(f *fileState, path string, firstLine, lastLine int, replacement string) error {
 	if w.repo == nil || path == "" || firstLine <= 0 || lastLine < firstLine {
-		return
+		return errors.New("invalid suggestion target")
 	}
 	abs := filepath.Join(w.repo.Root, filepath.FromSlash(path))
+	rel, err := filepath.Rel(w.repo.Root, abs)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("refusing to modify path outside repo: %s", path)
+	}
+	expected, before, hasBefore, after, hasAfter, totalLines, ok := expectedSuggestionContext(f, firstLine, lastLine)
+	if !ok {
+		w.toast(w.tf("comment.apply_stale", path))
+		return errors.New("missing expected suggestion context")
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		return err
+	}
+	mode := info.Mode().Perm()
+	if mode == 0 {
+		mode = 0o644
+	}
 	data, err := os.ReadFile(abs)
 	if err != nil {
-		return
+		return err
 	}
-	lines := strings.Split(string(data), "\n")
+	raw := string(data)
+	hasTrailingNL := strings.HasSuffix(raw, "\n")
+	crlf := strings.Contains(raw, "\r\n")
+	lines := splitLines(raw)
 	if lastLine > len(lines) {
-		return
+		w.toast(w.tf("comment.apply_stale", path))
+		return errors.New("suggestion lines out of range")
 	}
-	repLines := strings.Split(replacement, "\n")
+	for i, want := range expected {
+		if stripCR(lines[firstLine-1+i]) != stripCR(want) {
+			w.toast(w.tf("comment.apply_stale", path))
+			return errors.New("target lines changed locally")
+		}
+	}
+	beforeMatch := hasBefore && firstLine >= 2 && stripCR(lines[firstLine-2]) == stripCR(before)
+	afterMatch := hasAfter && lastLine < len(lines) && stripCR(lines[lastLine]) == stripCR(after)
+	lenChanged := totalLines > 0 && len(lines) != totalLines
+	staleContext := false
+	switch {
+	case hasBefore && hasAfter:
+		staleContext = !beforeMatch && !afterMatch
+	case hasBefore && !hasAfter:
+		staleContext = !beforeMatch && lenChanged
+	case !hasBefore && hasAfter:
+		staleContext = !afterMatch && lenChanged
+	default:
+		staleContext = lenChanged
+	}
+	if staleContext {
+		w.toast(w.tf("comment.apply_stale", path))
+		return errors.New("surrounding context changed locally")
+	}
+
+	repNorm := strings.ReplaceAll(replacement, "\r\n", "\n")
+	repLines := strings.Split(repNorm, "\n")
+	if crlf {
+		for i, l := range repLines {
+			repLines[i] = l + "\r"
+		}
+	}
 	var next []string
 	next = append(next, lines[:firstLine-1]...)
 	next = append(next, repLines...)
 	next = append(next, lines[lastLine:]...)
-	if err := os.WriteFile(abs, []byte(strings.Join(next, "\n")), 0o644); err == nil {
-		if c := ui.Current(); c != nil {
-			c.Toast("Applied suggestion to " + path)
-		}
-		w.refresh()
+	out := strings.Join(next, "\n")
+	if hasTrailingNL && len(next) > 0 {
+		out += "\n"
 	}
+	if err := os.WriteFile(abs, []byte(out), mode); err != nil {
+		return err
+	}
+	w.toast(w.tf("comment.applied_suggestion", path))
+	w.refresh()
+	return nil
 }
 
 // commentsMarkdown writes the pending comments as Markdown, each with the

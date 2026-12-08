@@ -367,6 +367,21 @@ func (w *window) aiOutlineSidebar(pal *palette) {
 								ui.Text(filepathBase(path)).Style(s.FontSize(11), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 							})
 						}
+						for _, fn := range grp.FileNotes {
+							fnote := fn
+							if q != "" && !strings.Contains(strings.ToLower(fnote.Path+" "+fnote.Text), q) {
+								continue
+							}
+							ui.Row().Style(s.Padding(4, 8), s.Radius(6), s.Gap(6), s.Align(s.Center),
+								s.Background(pal.pill), s.Hover(s.Background(pal.hover))).OnClick(func() {
+								if sameSource {
+									w.jumpToFileLine(fnote.Path, 0)
+								}
+							}).Children(func() {
+								ui.Text(w.t("ai.file_note_badge")).Style(s.FontSize(9), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Accent), s.NoShrink(true))
+								ui.Text(firstNoteLine(fnote.Text)).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+							})
+						}
 						for _, ln := range grp.LineNotes {
 							note := ln
 							if q != "" && !strings.Contains(strings.ToLower(note.Path+" "+note.Text), q) {
@@ -525,10 +540,20 @@ func (w *window) aiStudioMain(pal *palette) {
 							if rt.session.Review != nil {
 								m.Item(w.t("ai.copy_for_ai")).OnClick(func() {
 									if c := ui.Current(); c != nil {
-										c.WriteClipboard(formatAnalysisForAI(rt.session.Review, rt.session.ScopeLabel, w.settingsSnapshot().ReviewCommentsPrefix))
+										st := w.settingsSnapshot()
+										c.WriteClipboard(formatAnalysisForAI(rt.session.Review, rt.session.ScopeLabel, st.ReviewCommentsPrefix, activeLang(st), false))
 										c.Toast(w.tPeek("ai.copied_review"))
 									}
 								})
+								if rt.session.Review.CriticalFindings() > 0 {
+									m.Item(w.t("ai.copy_critical_for_ai")).OnClick(func() {
+										if c := ui.Current(); c != nil {
+											st := w.settingsSnapshot()
+											c.WriteClipboard(formatAnalysisForAI(rt.session.Review, rt.session.ScopeLabel, st.ReviewCommentsPrefix, activeLang(st), true))
+											c.Toast(w.tPeek("ai.copied_critical"))
+										}
+									})
+								}
 							}
 							m.Item(w.t("ai.rerun")).Disabled(rt.reviewJob.running).OnClick(func() {
 								if rt.session.Review != nil {

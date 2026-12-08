@@ -1025,7 +1025,7 @@ func (w *window) fileHeader(idx int, f *fileState) {
 						abs := filepath.Join(w.repo.Root, filepath.FromSlash(f.Path))
 						go openEditor(w.settingsSnapshot().EditorCommand, w.repo.Root, abs, 1)
 					})
-					if w.source.kind == sourceWorkingTree {
+					if w.source.kind == sourceWorkingTree && f.Section != diff.SectionStaged {
 						m.Separator()
 						m.Item(w.t("diff.discard") + "…").OnClick(func() {
 							w.discardFileTarget.Set(f)

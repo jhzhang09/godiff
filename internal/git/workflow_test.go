@@ -421,3 +421,59 @@ func TestMultiCommitDiffContiguousAndNonContiguous(t *testing.T) {
 		t.Fatalf("expected fileRevs for both single-commit files, got %+v", fileRevs)
 	}
 }
+
+func TestDiscardFilePreservesStagedChanges(t *testing.T) {
+	r := initWorkflowRepo(t)
+	aPath := filepath.Join(r.Root, "a.txt")
+
+	// Stage a change to a.txt, then add further unstaged edits on top.
+	if err := os.WriteFile(aPath, []byte("one\nstaged\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.StageFile("a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(aPath, []byte("one\nstaged\nunstaged\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := r.DiscardFile("a.txt", false); err != nil {
+		t.Fatalf("DiscardFile(a.txt): %v", err)
+	}
+	got, err := os.ReadFile(aPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "one\nstaged\n" {
+		t.Fatalf("worktree after discard = %q, want %q", string(got), "one\nstaged\n")
+	}
+	cached, err := r.Git("diff", "--cached", "--", "a.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(cached), "+staged") {
+		t.Fatalf("expected staged diff to be preserved, got:\n%s", string(cached))
+	}
+
+	// Newly staged file (not in HEAD) with subsequent unstaged edits should restore to its staged content.
+	newPath := filepath.Join(r.Root, "new.txt")
+	if err := os.WriteFile(newPath, []byte("staged-new\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.StageFile("new.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(newPath, []byte("staged-new\nunstaged-new\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.DiscardFile("new.txt", false); err != nil {
+		t.Fatalf("DiscardFile(new.txt): %v", err)
+	}
+	gotNew, err := os.ReadFile(newPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotNew) != "staged-new\n" {
+		t.Fatalf("new.txt after discard = %q, want %q", string(gotNew), "staged-new\n")
+	}
+}

@@ -96,3 +96,29 @@ func TestSettingsLanguageAndFlags(t *testing.T) {
 		t.Fatalf("valid settings mutated: %+v", s)
 	}
 }
+
+func TestSettingsGitlabTokensByHost(t *testing.T) {
+	s := defaultSettings()
+	if err := json.Unmarshal([]byte(`{"gitlabToken":"glpat-dotcom","gitlabTokens":{"https://GITLAB.CORP.EXAMPLE/":"  glpat-corp  ","empty.example":"   "}}`), &s); err != nil {
+		t.Fatal(err)
+	}
+	s.normalize()
+
+	if got := s.GitlabTokenForHost("gitlab.com"); got != "glpat-dotcom" {
+		t.Fatalf("gitlab.com token = %q", got)
+	}
+	if got := s.GitlabTokenForHost("gitlab.corp.example"); got != "glpat-corp" {
+		t.Fatalf("corp token = %q", got)
+	}
+	if got := s.GitlabTokenForHost("gitlab.other.example"); got != "" {
+		t.Fatalf("unrelated host token = %q, want empty", got)
+	}
+
+	s.SetGitlabTokenForHost("gitlab.other.example", "glpat-other")
+	if got := s.GitlabTokenForHost("gitlab.other.example"); got != "glpat-other" {
+		t.Fatalf("after SetGitlabTokenForHost other = %q", got)
+	}
+	if got := s.GitlabTokenForHost("gitlab.com"); got != "glpat-dotcom" {
+		t.Fatalf("gitlab.com token overwritten: %q", got)
+	}
+}

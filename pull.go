@@ -197,7 +197,9 @@ func ghClient() *github.Client {
 }
 
 func glClient(host string) *gitlab.Client {
-	return &gitlab.Client{Host: host, Token: gitlab.Token(cfg.Get().GitlabToken, host)}
+	st := cfg.Get()
+	h := gitlab.NormalizeHost(host)
+	return &gitlab.Client{Host: h, Token: gitlab.Token(st.GitlabToken, st.GitlabTokens.Map(), h)}
 }
 
 func (w *window) fetchPull(src source, opts git.Options) (*pullState, []*diff.File, string, error) {

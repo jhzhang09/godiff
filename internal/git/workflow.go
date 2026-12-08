@@ -618,7 +618,8 @@ func (r *Repo) UndoLastReflog() (string, error) {
 	return r.runMutating(context.Background(), nil, "reset", "--mixed", "HEAD@{1}")
 }
 
-// DiscardFile discards working tree changes for path (or removes it if untracked).
+// DiscardFile discards working tree changes for path (or removes it if untracked),
+// preserving any staged changes in the index.
 func (r *Repo) DiscardFile(path string, untracked bool) error {
 	if untracked {
 		abs := filepath.Join(r.Root, filepath.FromSlash(path))
@@ -628,10 +629,6 @@ func (r *Repo) DiscardFile(path string, untracked bool) error {
 		}
 		err = os.Remove(abs)
 		r.recordCmd([]string{"rm", path}, nil, err)
-		return err
-	}
-	if r.HasHead() {
-		_, err := r.runMutating(context.Background(), nil, "checkout", "HEAD", "--", path)
 		return err
 	}
 	_, err := r.runMutating(context.Background(), nil, "checkout", "--", path)

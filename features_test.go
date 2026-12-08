@@ -1490,8 +1490,8 @@ func TestAIReviewFormattingCopyAndGroupHeader(t *testing.T) {
 	w.saveAISession(rt)
 
 	// Verify formatAnalysisForAI & formatSingleNoteForAI
-	md := formatAnalysisForAI(rt.session.Review, rt.session.ScopeLabel, "# Fix these")
-	if !strings.Contains(md, "# Fix these") || !strings.Contains(md, "[CRITICAL]") || !strings.Contains(md, "`main.go:5`") || !strings.Contains(md, "inlineCode") {
+	md := formatAnalysisForAI(rt.session.Review, rt.session.ScopeLabel, "# Fix these", "zh-CN", false)
+	if !strings.Contains(md, "# Fix these") || !strings.Contains(md, "[CRITICAL]") || !strings.Contains(md, "`main.go:5`") || !strings.Contains(md, "inlineCode") || !strings.Contains(md, "必须修复") {
 		t.Fatalf("unexpected formatAnalysisForAI output:\n%s", md)
 	}
 	single := formatSingleNoteForAI(&aiNote{path: "main.go", side: sideOld, line: 5, text: "Check nil", critical: true})
@@ -1604,5 +1604,151 @@ func TestPinnedDiffAIBarNoteNavigationAndFileStaleness(t *testing.T) {
 	}
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Fatalf("untracked reads in pinned Diff AI bar / minimap: %v", u)
+	}
+}
+
+func TestAIReviewConsistencyViewedAndFixUI(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	dir := testRepo(t)
+	w, tt := newTestWindow(t, dir)
+
+	st := w.settingsSig.Peek()
+	st.Language = "zh-CN"
+	w.settings = st
+	w.settingsSig.Set(st)
+
+	rt := w.createAISession(w.source)
+	rt.session.HeadHash = w.repo.HeadHash()
+	rt.session.Review = &agent.Analysis{
+		Agent:          "codex",
+		Model:          "gpt-5",
+		OverallSummary: "Summary of review.",
+		Groups: []agent.Group{
+			{
+				Key:       "g1",
+				Label:     "Git 工作区",
+				Summary:   "Git workflow changes.",
+				Critical:  true,
+				FilePaths: []string{"main.go"},
+				FileNotes: []agent.FileNote{
+					{Path: "main.go", Text: "Critical file-level issue", Critical: true},
+				},
+				LineNotes: []agent.LineNote{
+					{Path: "main.go", Side: "additions", Line: 5, Text: "Critical line issue 1", Critical: true},
+					{Path: "main.go", Side: "additions", Line: 6, Text: "Critical line issue 2", Critical: true},
+				},
+			},
+			{
+				Key:       "g2",
+				Label:     "桌面界面",
+				Summary:   "UI polish.",
+				Critical:  true,
+				FilePaths: []string{"src/new.go"},
+				FileNotes: []agent.FileNote{
+					{Path: "src/new.go", Text: "Optional file note", Critical: false},
+				},
+			},
+		},
+	}
+	w.saveAISession(rt)
+
+	// 1. CriticalFindings must equal 3 (excluding group Critical flags), whereas Critical() includes groups.
+	if got := rt.session.Review.CriticalFindings(); got != 3 {
+		t.Fatalf("CriticalFindings() = %d, want 3", got)
+	}
+
+	// 2. formatAnalysisForAI splits critical vs optional and matches all 4 UI findings; criticalOnly omits optional.
+	fullPrompt := formatAnalysisForAI(rt.session.Review, rt.session.ScopeLabel, "", "zh-CN", false)
+	for _, want := range []string{"必须修复 — 关键问题 (3)", "参考说明与建议 (1)", "Critical file-level issue", "Optional file note"} {
+		if !strings.Contains(fullPrompt, want) {
+			t.Fatalf("expected %q in fullPrompt:\n%s", want, fullPrompt)
+		}
+	}
+	critPrompt := formatAnalysisForAI(rt.session.Review, rt.session.ScopeLabel, "", "zh-CN", true)
+	if strings.Contains(critPrompt, "Optional file note") || strings.Contains(critPrompt, "## 参考说明与建议") {
+		t.Fatalf("expected criticalOnly=true to omit optional notes:\n%s", critPrompt)
+	}
+
+	singlePrompt := formatSingleFindingPrompt(collectReviewFindings(rt.session.Review)[0], rt.session.ScopeLabel, "zh-CN")
+	if !strings.Contains(singlePrompt, "先读取对应文件及上下文确认问题是否真实存在") {
+		t.Fatalf("unexpected single finding prompt:\n%s", singlePrompt)
+	}
+
+	// 3. Render AI Review tab and verify all findings (including FileNotes), filter pills, AI Fix button, and group viewed controls.
+	w.switchToAI()
+	w.aiViewMode.Set(aiModeReview)
+	w.regroup()
+	w.bumpAITick()
+	tt.Frame()
+
+	texts := strings.Join(tt.Texts(), "\n")
+	for _, want := range []string{
+		"3 个关键问题",
+		"1 条建议",
+		"全部 (4)",
+		"关键问题 (3)",
+		"参考说明 (1)",
+		"Critical file-level issue",
+		"Optional file note",
+		"AI 修复关键问题 (3)",
+		"本组全部已阅",
+		"已阅 0/1",
+		"回到总览",
+		"0/4",
+		"快速跳转到问题…",
+	} {
+		if !strings.Contains(texts, want) {
+			t.Fatalf("expected %q in AI Review UI, got:\n%s", want, texts)
+		}
+	}
+
+	// 3b. Stepping with nextNote in AI Studio Review updates the pinned navigator without rebuilding the ScrollView.
+	w.nextNote(1)
+	tt.Frame()
+	if got := w.aiFindingSelSig.Peek(); got != 1 {
+		t.Fatalf("expected aiFindingSelSig = 1 after nextNote(1), got %d", got)
+	}
+	steppedTexts := strings.Join(tt.Texts(), "\n")
+	if !strings.Contains(steppedTexts, "1/4") {
+		t.Fatalf("expected pinned navigator counter 1/4 after step, got:\n%s", steppedTexts)
+	}
+	w.scrollAIReviewToTop()
+	tt.Frame()
+	if got := w.aiFindingSelSig.Peek(); got != 0 {
+		t.Fatalf("expected aiFindingSelSig = 0 after scrollAIReviewToTop, got %d", got)
+	}
+
+	// 4. Batch group viewed toggles all files in group 0 to viewed and back.
+	var g0Members []int
+	for i, f := range w.files {
+		if f.group == 0 {
+			g0Members = append(g0Members, i)
+		}
+	}
+	w.setGroupViewed(g0Members, true)
+	tt.Frame()
+	textsViewed := strings.Join(tt.Texts(), "\n")
+	if !strings.Contains(textsViewed, "已阅 1/1") || !strings.Contains(textsViewed, "取消本组已阅") {
+		t.Fatalf("expected group viewed state updated to 1/1, got:\n%s", textsViewed)
+	}
+	w.setGroupViewed(g0Members, false)
+	tt.Frame()
+
+	// 5. Populating fixResult renders the AI Fix completion card cleanly.
+	rt.fixResult = &agent.FixResult{
+		Summary:      "已核实并修复 3 个关键问题。",
+		ChangedFiles: []string{"main.go"},
+		Verification: "go test ./... passed",
+	}
+	w.bumpAITick()
+	tt.Frame()
+	fixTexts := strings.Join(tt.Texts(), "\n")
+	for _, want := range []string{"AI 修复完成", "查看变更 Diff", "已核实并修复 3 个关键问题。", "go test ./... passed"} {
+		if !strings.Contains(fixTexts, want) {
+			t.Fatalf("expected %q in AI Fix result card, got:\n%s", want, fixTexts)
+		}
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked reads in TestAIReviewConsistencyViewedAndFixUI: %v", u)
 	}
 }

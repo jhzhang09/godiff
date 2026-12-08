@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/godiff/internal/agent"
+	"github.com/egoist/godiff/internal/gitlab"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -506,33 +507,33 @@ func (w *window) settingsIntegrationsTab(pal *palette, st Settings) {
 		}, nil)
 	})
 
-	// GitLab Token
-	glSig := ui.NewSignal(st.GitlabToken)
+	// GitLab Token (scoped to current remote host or gitlab.com)
+	glHost := "gitlab.com"
+	if w.gl.repo.Host != "" {
+		glHost = gitlab.NormalizeHost(w.gl.repo.Host)
+	}
+	glSig := ui.NewSignal(st.GitlabTokenForHost(glHost))
 	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-		ui.Text(w.t("settings.gitlab_token")).Style(s.FontSize(12), s.FontWeight(s.Medium))
+		ui.Text(fmt.Sprintf("%s (%s)", w.t("settings.gitlab_token"), glHost)).Style(s.FontSize(12), s.FontWeight(s.Medium))
 		ui.Row().Style(s.Gap(8), s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 			ui.TextInput(glSig).Placeholder(func() string { return w.t("settings.gl_token_ph") }).Style(s.Grow(1))
 			ui.Button(w.t("settings.save")).OnClick(func() {
 				v := strings.TrimSpace(glSig.Peek())
-				cfg.Update(func(s *Settings) { s.GitlabToken = v })
+				cfg.Update(func(s *Settings) { s.SetGitlabTokenForHost(glHost, v) })
 			})
 			ui.Button(w.t("settings.test_conn")).OnClick(func() {
 				v := strings.TrimSpace(glSig.Peek())
-				cfg.Update(func(s *Settings) { s.GitlabToken = v })
+				cfg.Update(func(s *Settings) { s.SetGitlabTokenForHost(glHost, v) })
 				w.glTestState.Set(w.t("settings.testing"))
-				host := "gitlab.com"
-				if w.gl.repo.Host != "" {
-					host = w.gl.repo.Host
-				}
 				go func() {
 					ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 					defer cancel()
-					user, err := glClient(host).Viewer(ctx)
+					user, err := glClient(glHost).Viewer(ctx)
 					w.postWork(func() {
 						if err != nil {
 							w.glTestState.Set("Error: " + err.Error())
 						} else {
-							w.glTestState.Set(fmt.Sprintf("Connected as @%s (%s)", user, host))
+							w.glTestState.Set(fmt.Sprintf("Connected as @%s (%s)", user, glHost))
 						}
 					})
 				}()

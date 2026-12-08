@@ -242,12 +242,6 @@ func (w *window) groupControl(pal *palette) {
 
 func (w *window) groupHeaderCard(gi int, g fileGroup, members []int) {
 	pal := paletteFor(ui.Current().Theme())
-	viewed := 0
-	for _, fi := range members {
-		if w.isViewed(w.files[fi].File) {
-			viewed++
-		}
-	}
 	ui.Column().Style(s.Width(s.Fill), s.Padding(10, 14), s.Radius(8), s.Gap(4),
 		s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
@@ -257,8 +251,31 @@ func (w *window) groupHeaderCard(gi int, g fileGroup, members []int) {
 					s.Background(pal.delBg), s.TextColor(pal.delText), s.NoShrink(true))
 			}
 			ui.Box().Style(s.Grow(1))
-			ui.Text(w.tf("diff.group_viewed", viewed, len(members))).
-				Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+			ui.Dynamic(func() {
+				_ = w.viewedTick.Get()
+				viewed := 0
+				for _, fi := range members {
+					if fi >= 0 && fi < len(w.files) && w.isViewed(w.files[fi].File) {
+						viewed++
+					}
+				}
+				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+					ui.Text(w.tf("diff.group_viewed", viewed, len(members))).
+						Tooltip(w.t("diff.viewed_tooltip")).
+						Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+					if len(members) > 0 {
+						if viewed < len(members) {
+							ui.Button(w.t("diff.mark_group_viewed")).OnClick(func() {
+								w.setGroupViewed(members, true)
+							})
+						} else {
+							ui.Button(w.t("diff.unmark_group_viewed")).OnClick(func() {
+								w.setGroupViewed(members, false)
+							})
+						}
+					}
+				})
+			})
 		})
 		if strings.TrimSpace(g.summary) != "" {
 			ui.Text(g.summary).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Width(s.Fill))

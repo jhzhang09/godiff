@@ -79,3 +79,87 @@ func TestClientMRAndDiscussions(t *testing.T) {
 		t.Fatalf("Approve = %v", err)
 	}
 }
+
+func TestTokenHostIsolation(t *testing.T) {
+	prevLookup := glabTokenLookup
+	var lookedUpHosts []string
+	glabTokenLookup = func(host string) string {
+		lookedUpHosts = append(lookedUpHosts, host)
+		if host == "gitlab.other.example" {
+			return "glab-other-tok"
+		}
+		return ""
+	}
+	defer func() { glabTokenLookup = prevLookup }()
+
+	t.Setenv("GITLAB_TOKEN", "")
+	t.Setenv("GL_TOKEN", "")
+	t.Setenv("GITLAB_HOST", "")
+
+	// Legacy configured token only applies to gitlab.com, never to another host.
+	if got := Token("glpat-legacy", nil, "gitlab.com"); got != "glpat-legacy" {
+		t.Fatalf("legacy token on gitlab.com = %q", got)
+	}
+	if got := Token("glpat-legacy", nil, "gitlab.other.example"); got != "glab-other-tok" {
+		t.Fatalf("legacy token leaked or glab fallback missed on other host = %q", got)
+	}
+
+	// Per-host map only matches its normalized host.
+	perHost := map[string]string{"https://gitlab.corp.example/": "glpat-corp"}
+	if got := Token("glpat-legacy", perHost, "gitlab.corp.example"); got != "glpat-corp" {
+		t.Fatalf("perHost token = %q", got)
+	}
+	if got := Token("", perHost, "gitlab.evil.example"); got != "" {
+		t.Fatalf("perHost token leaked to gitlab.evil.example = %q", got)
+	}
+
+	// Env token without GITLAB_HOST applies only to gitlab.com.
+	t.Setenv("GITLAB_TOKEN", "env-default-tok")
+	if got := Token("", nil, "gitlab.com"); got != "env-default-tok" {
+		t.Fatalf("env token on gitlab.com = %q", got)
+	}
+	if got := Token("", nil, "gitlab.evil.example"); got != "" {
+		t.Fatalf("env token without GITLAB_HOST leaked to other host = %q", got)
+	}
+
+	// Env token with GITLAB_HOST applies only to that normalized host.
+	t.Setenv("GITLAB_HOST", "https://gitlab.corp.example/")
+	if got := Token("", nil, "gitlab.corp.example"); got != "env-default-tok" {
+		t.Fatalf("env token on GITLAB_HOST = %q", got)
+	}
+	if got := Token("", nil, "gitlab.com"); got != "" {
+		t.Fatalf("env token with GITLAB_HOST leaked to gitlab.com = %q", got)
+	}
+
+	if len(lookedUpHosts) == 0 || lookedUpHosts[0] != "gitlab.other.example" {
+		t.Fatalf("expected glabTokenLookup to receive normalized host, got %v", lookedUpHosts)
+	}
+
+	// Cross-host redirect must strip PRIVATE-TOKEN header.
+	var targetAuth string
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetAuth = r.Header.Get("PRIVATE-TOKEN")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{"username":"ok"}`))
+	}))
+	defer targetSrv.Close()
+
+	origSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, targetSrv.URL+"/user", http.StatusFound)
+	}))
+	defer origSrv.Close()
+
+	prevBase := BaseURL
+	BaseURL = origSrv.URL
+	defer func() { BaseURL = prevBase }()
+
+	var viewer string
+	c := &Client{Token: "secret-tok"}
+	if err := c.do(context.Background(), http.MethodGet, "/user", nil, &struct{}{}); err != nil {
+		t.Fatalf("redirect request failed: %v", err)
+	}
+	_ = viewer
+	if targetAuth != "" {
+		t.Fatalf("expected PRIVATE-TOKEN stripped on cross-host redirect, got %q", targetAuth)
+	}
+}

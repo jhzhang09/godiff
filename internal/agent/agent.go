@@ -110,6 +110,28 @@ func (a *Analysis) Critical() int {
 	return n
 }
 
+// CriticalFindings counts only the file and line notes marked critical
+// (excluding group-level critical flags).
+func (a *Analysis) CriticalFindings() int {
+	if a == nil {
+		return 0
+	}
+	n := 0
+	for _, g := range a.Groups {
+		for _, f := range g.FileNotes {
+			if f.Critical {
+				n++
+			}
+		}
+		for _, l := range g.LineNotes {
+			if l.Critical {
+				n++
+			}
+		}
+	}
+	return n
+}
+
 // File is a changed file, as the prompt shows it.
 type File struct {
 	Path, OldPath        string
