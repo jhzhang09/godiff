@@ -236,8 +236,8 @@ func (w *window) sidebar() {
 
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(pal.sidebarBg), s.PaddingTop(8)).Children(func() {
 		ui.Dynamic(func() {
-			if w.walkthroughMode.Get() && w.sourceSig.Get().kind != sourcePlan {
-				w.walkthroughSidebar(pal)
+			if w.sourceSig.Get().kind == sourcePlan {
+				w.fileTree(pal)
 				return
 			}
 			switch w.tab.Get() {
@@ -245,6 +245,8 @@ func (w *window) sidebar() {
 				w.gitRefsTree(pal)
 			case 2:
 				w.pullsTab(pal)
+			case 3:
+				w.aiStudioSidebar(pal)
 			default:
 				w.fileTree(pal)
 			}
@@ -321,7 +323,6 @@ func (w *window) fileTree(pal *palette) {
 				}
 				if r.file >= 0 && r.file < len(w.files) {
 					w.commitOpen.Set(false)
-					w.walkthroughMode.Set(false)
 					w.jumpToFileLine(w.files[r.file].Path, 0)
 				}
 			}).Children(func() {
@@ -594,6 +595,51 @@ func (w *window) gitLogPane(pal *palette) {
 					})
 				})
 			}, nil)
+
+			ui.Show(func() bool {
+				_ = w.gitCheckedTick.Get()
+				return len(w.gitCheckedCommits) > 0 && !w.gitShowReflog.Get()
+			}, func() {
+				ui.Dynamic(func() {
+					_ = w.gitCheckedTick.Get()
+					hashes := w.selectedGitCommitHashes()
+					if len(hashes) == 0 {
+						return
+					}
+					actBtn := func(lbl string, primary bool, onClick func()) {
+						bg := pal.headerBg
+						bd := pal.cardBorder
+						tc := s.Palette.Text
+						hoverBg := pal.hover
+						if primary {
+							bg = s.Palette.Accent
+							bd = s.Palette.Accent
+							tc = s.Hex("#ffffff")
+							hoverBg = s.Palette.Accent.Alpha(0.88)
+						}
+						ui.ButtonBase().Label(lbl).Style(
+							s.Height(22), s.Padding(0, 8), s.Radius(6),
+							s.BorderWidth(1), s.BorderColor(bd), s.Background(bg),
+							s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+							s.Hover(s.Background(hoverBg)),
+						).OnClick(onClick).Children(func() {
+							ui.Text(lbl).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(tc), s.SingleLine(true))
+						})
+					}
+					ui.Row().Style(s.Gap(5), s.Align(s.Center), s.Wrap(true)).Children(func() {
+						ui.Text(w.tf("git.selected_commits", len(hashes))).Style(s.FontSize(11), s.FontWeight(s.Semibold),
+							s.TextColor(s.Palette.Accent), s.Padding(2, 7), s.Radius(6), s.Background(s.Palette.Accent.Alpha(0.12)))
+						ui.Box().Style(s.Grow(1))
+						actBtn(w.t("git.view_diff"), false, func() { w.openCommitsSource(hashes, 0) })
+						actBtn(w.t("git.ai_review"), true, func() { w.openCommitsSource(hashes, 1) })
+						actBtn(w.t("git.ai_walkthrough"), false, func() { w.openCommitsSource(hashes, 2) })
+						actBtn(w.t("git.clear_selection"), false, func() {
+							clear(w.gitCheckedCommits)
+							w.gitCheckedTick.Update(func(n int) int { return n + 1 })
+						})
+					})
+				})
+			}, nil)
 		})
 
 		ui.Show(w.gitShowReflog, func() {
@@ -628,7 +674,7 @@ func (w *window) gitCommitGraphList(pal *palette) {
 		return out
 	}, nil)
 
-	histSel := ui.NewSignal("")
+	histSel := w.histSelSig
 	graphMemo := ui.NewMemoFunc(func() map[string]git.GraphRow {
 		commits := filtered.Get()
 		rows := git.ComputeGraph(commits)
@@ -653,7 +699,13 @@ func (w *window) gitCommitGraphList(pal *palette) {
 	ui.List(filtered, func(cm git.Commit) string { return cm.Hash }, func(cm git.Commit, lr ui.ListRow) {
 		isCurrent := func() bool {
 			src := w.sourceSig.Get()
-			return src.kind == sourceCommit && src.ref == cm.Hash
+			if src.kind == sourceCommit {
+				return src.ref == cm.Hash
+			}
+			if src.kind == sourceCommits {
+				return strings.Contains(src.ref, cm.Hash)
+			}
+			return false
 		}
 		grow := graphMemo.Peek()[cm.Hash]
 		laneW := float32(max(1, grow.NumLanes))*12 + 4
@@ -673,16 +725,50 @@ func (w *window) gitCommitGraphList(pal *palette) {
 				return s.Transparent
 			}),
 			s.Hover(s.Background(pal.hover)),
-		).OnClick(func() {
-			w.commitOpen.Set(false)
-			w.walkthroughMode.Set(false)
-			w.setSource(source{kind: sourceCommit, ref: commitItem.Hash})
-		}).Children(func() {
+		).Children(func() {
 			roostAccentBar(func() s.Color {
 				if isCurrent() || lr.Selected() {
 					return s.Palette.Accent
 				}
 				return s.Transparent
+			})
+			// Multi-select checkbox
+			ui.Box().Style(s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+				checked := func() bool {
+					_ = w.gitCheckedTick.Get()
+					return w.gitCheckedCommits[commitItem.Hash]
+				}
+				ui.ButtonBase().Label("Select commit " + commitItem.Short).
+					Style(
+						s.Width(14), s.Height(14), s.Radius(4),
+						s.BorderWidth(1),
+						s.BorderColor(func() s.Color {
+							if checked() {
+								return s.Palette.Accent
+							}
+							return pal.cardBorder
+						}),
+						s.Background(func() s.Color {
+							if checked() {
+								return s.Palette.Accent
+							}
+							return pal.headerBg
+						}),
+						s.Align(s.Center), s.Justify(s.Center),
+					).
+					OnClick(func() {
+						if w.gitCheckedCommits[commitItem.Hash] {
+							delete(w.gitCheckedCommits, commitItem.Hash)
+						} else {
+							w.gitCheckedCommits[commitItem.Hash] = true
+						}
+						w.gitCheckedTick.Update(func(n int) int { return n + 1 })
+					}).
+					Children(func() {
+						ui.Show(checked, func() {
+							ui.Icon(iconCheck).Style(s.Width(10), s.Height(10), s.TextColor(s.Hex("#ffffff")))
+						}, nil)
+					})
 			})
 			// Seamless IDEA-style Commit Graph column
 			ui.Box().Style(s.Width(laneW), s.Height(s.Fill), s.MinHeight(42), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
@@ -709,16 +795,24 @@ func (w *window) gitCommitGraphList(pal *palette) {
 				}
 			})
 
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2), s.Padding(6, 0)).Children(func() {
-				ui.Text(commitItem.Subject).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.SingleLine(true), s.MinWidth(0),
-					s.TextColor(func() s.Color {
-						if isCurrent() || lr.Selected() {
-							return s.Palette.Accent
-						}
-						return s.Palette.Text
-					}))
-				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-					ui.Text(commitItem.Short).Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(pal.ref))
+			ui.ButtonBase().Label(commitItem.Subject).Style(s.Grow(1), s.MinWidth(0), s.Padding(6, 0)).OnClick(func() {
+				w.commitOpen.Set(false)
+				w.setSource(source{kind: sourceCommit, ref: commitItem.Hash})
+			}).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+					ui.Text(commitItem.Subject).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+						s.TextColor(func() s.Color {
+							if isCurrent() || lr.Selected() {
+								return s.Palette.Accent
+							}
+							return s.Palette.Text
+						}))
+					ui.Text(func() string { return w.formatRelativeTime(commitItem.Time) }).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+				})
+				ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Align(s.Center)).Children(func() {
+					ui.Text(commitItem.Short).Style(s.Font(w.codeFont()), s.FontSize(10), s.TextColor(pal.ref), s.NoShrink(true))
+					ui.Text(commitItem.Author).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.MaxWidth(90), s.SingleLine(true))
 					if commitItem.Refs != "" {
 						var cleaned []string
 						for _, rawRef := range strings.Split(commitItem.Refs, ",") {
@@ -745,7 +839,7 @@ func (w *window) gitCommitGraphList(pal *palette) {
 								bg = s.Hex("#a371f7").Alpha(0.14)
 							}
 							ui.Text(r).Style(s.FontSize(9), s.FontWeight(s.Semibold), s.Padding(1, 5), s.Radius(4),
-								s.Background(bg), s.TextColor(col), s.SingleLine(true), s.MaxWidth(110))
+								s.Background(bg), s.TextColor(col), s.SingleLine(true), s.MaxWidth(100))
 							shown++
 							if shown >= 2 {
 								break
@@ -756,9 +850,8 @@ func (w *window) gitCommitGraphList(pal *palette) {
 								s.Padding(1, 4), s.Radius(4), s.Background(pal.pill), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 						}
 					}
-					ui.Text(commitItem.Author).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.MinWidth(0), s.Shrink(1), s.SingleLine(true))
-					ui.Text(relativeTime(commitItem.Time, timeNow())).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 				})
+			})
 			})
 
 			ui.Box().Style(s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
@@ -768,13 +861,20 @@ func (w *window) gitCommitGraphList(pal *palette) {
 						ui.Icon(iconMore).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.TextMuted))
 					}).
 					Menu(func(m *ui.Menu) {
+						m.Item(w.t("git.ai_review")).OnClick(func() {
+							w.openCommitsSource([]string{commitItem.Hash}, 1)
+						})
+						m.Item(w.t("git.ai_walkthrough")).OnClick(func() {
+							w.openCommitsSource([]string{commitItem.Hash}, 2)
+						})
+						m.Separator()
 						m.Item(w.t("git.cherry_pick")).OnClick(func() {
-							w.runGitAction("Cherry-picked "+commitItem.Short, func() (string, error) {
+							w.runGitAction(w.tf("git.notice_cherry_picked", commitItem.Short), func() (string, error) {
 								return w.repo.CherryPick(commitItem.Hash)
 							})
 						})
 						m.Item(w.t("git.revert")).OnClick(func() {
-							w.runGitAction("Reverted "+commitItem.Short, func() (string, error) {
+							w.runGitAction(w.tf("git.notice_reverted", commitItem.Short), func() (string, error) {
 								return w.repo.RevertCommit(commitItem.Hash)
 							})
 						})
@@ -799,7 +899,7 @@ func (w *window) gitCommitGraphList(pal *palette) {
 						m.Item(w.t("sidebar.copy_sha")).OnClick(func() {
 							if c := ui.Current(); c != nil {
 								c.WriteClipboard(commitItem.Hash)
-								c.Toast("Copied " + commitItem.Short)
+								c.Toast(w.tf("git.notice_copied", commitItem.Short))
 							}
 						})
 					})

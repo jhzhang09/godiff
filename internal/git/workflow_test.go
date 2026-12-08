@@ -233,3 +233,191 @@ func TestComputeGraphHasIncoming(t *testing.T) {
 		t.Fatalf("expected parent commit rows[1].HasIncoming == true, got false")
 	}
 }
+
+func runGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v: %s", args, err, out)
+	}
+}
+
+func TestMultiRemoteCheckoutAndDefaultRemote(t *testing.T) {
+	upstreamDir := t.TempDir()
+	runGit(t, upstreamDir, "init", "--bare")
+
+	dir := t.TempDir()
+	runGit(t, dir, "init", "-b", "main")
+	runGit(t, dir, "config", "user.name", "Ada")
+	runGit(t, dir, "config", "user.email", "ada@example.com")
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.CommitChanges("init", []string{"a.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Git("remote", "add", "upstream", upstreamDir); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.DefaultRemote(); got != "upstream" {
+		t.Fatalf("expected DefaultRemote() == upstream when only upstream exists, got %q", got)
+	}
+	if _, err := r.Git("push", "-u", "upstream", "main"); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate local main tracking origin/main while upstream/main also exists.
+	originDir := t.TempDir()
+	runGit(t, originDir, "init", "--bare")
+	if _, err := r.Git("remote", "add", "origin", originDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Git("push", "-u", "origin", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.DefaultRemote(); got != "origin" {
+		t.Fatalf("expected DefaultRemote() == origin when origin exists, got %q", got)
+	}
+
+	if err := r.CheckoutBranch("upstream/main", true); err != nil {
+		t.Fatalf("checkout upstream/main: %v", err)
+	}
+	st := r.BranchStatus()
+	if st.Branch != "upstream-main" || st.Upstream != "upstream/main" {
+		t.Fatalf("expected disambiguated branch upstream-main tracking upstream/main, got %+v", st)
+	}
+}
+
+func TestStageUnstageAndDiscardPatch(t *testing.T) {
+	dir := t.TempDir()
+	runGit(t, dir, "init", "-b", "main")
+	runGit(t, dir, "config", "user.name", "Ada")
+	runGit(t, dir, "config", "user.email", "ada@example.com")
+	orig := "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n"
+	if err := os.WriteFile(filepath.Join(dir, "f.txt"), []byte(orig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.CommitChanges("init", []string{"f.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	// Modify line 1 only, discard it via DiscardPatch.
+	mod := "ONE\n2\n3\n4\n5\n6\n7\n8\n9\n10\n"
+	if err := os.WriteFile(filepath.Join(dir, "f.txt"), []byte(mod), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	patch := "--- a/f.txt\n+++ b/f.txt\n@@ -1,4 +1,4 @@\n-1\n+ONE\n 2\n 3\n 4\n"
+	if err := r.StagePatch(patch); err != nil {
+		t.Fatalf("StagePatch: %v", err)
+	}
+	if err := r.UnstagePatch(patch); err != nil {
+		t.Fatalf("UnstagePatch: %v", err)
+	}
+	if err := r.DiscardPatch(patch); err != nil {
+		t.Fatalf("DiscardPatch: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "f.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != orig {
+		t.Fatalf("expected DiscardPatch to restore original content %q, got %q", orig, string(got))
+	}
+}
+
+func TestCommitAmendOnlySelectedPaths(t *testing.T) {
+	dir := t.TempDir()
+	runGit(t, dir, "init", "-b", "main")
+	runGit(t, dir, "config", "user.name", "Ada")
+	runGit(t, dir, "config", "user.email", "ada@example.com")
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "b.txt"), []byte("b1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.CommitChanges("init", []string{"a.txt", "b.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "b.txt"), []byte("b2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.StageFile("b.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.CommitAmend("init amended", []string{"a.txt"}); err != nil {
+		t.Fatalf("CommitAmend: %v", err)
+	}
+	// b.txt must still have staged changes outside HEAD!
+	out, err := r.Git("diff", "--cached", "--name-only")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(out)) != "b.txt" {
+		t.Fatalf("expected b.txt to remain staged and excluded from amend, got %q", string(out))
+	}
+}
+
+func TestMultiCommitDiffContiguousAndNonContiguous(t *testing.T) {
+	dir := t.TempDir()
+	runGit(t, dir, "init", "-b", "main")
+	runGit(t, dir, "config", "user.name", "Ada")
+	runGit(t, dir, "config", "user.email", "ada@example.com")
+	r, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAndCommit := func(name, content, msg string) string {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		h, err := r.CommitChanges(msg, []string{name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	c1 := writeAndCommit("a.txt", "a\n", "commit 1")
+	c2 := writeAndCommit("b.txt", "b\n", "commit 2")
+	c3 := writeAndCommit("c.txt", "c\n", "commit 3")
+
+	// Contiguous [c3, c2]
+	files, commits, oldRev, newRev, _, err := r.MultiCommitDiff([]string{c3, c2}, Options{})
+	if err != nil {
+		t.Fatalf("MultiCommitDiff contiguous: %v", err)
+	}
+	if len(commits) != 2 || oldRev == "" || newRev == "" {
+		t.Fatalf("expected 2 commits with oldRev/newRev, got %d (%q..%q)", len(commits), oldRev, newRev)
+	}
+	if len(files) != 2 || files[0].Path != "b.txt" || files[1].Path != "c.txt" {
+		t.Fatalf("expected [b.txt, c.txt], got %+v", files)
+	}
+
+	// Non-contiguous [c3, c1] must exclude b.txt
+	files, commits, oldRev, newRev, fileRevs, err := r.MultiCommitDiff([]string{c3, c1}, Options{})
+	if err != nil {
+		t.Fatalf("MultiCommitDiff non-contiguous: %v", err)
+	}
+	if len(commits) != 2 || oldRev != "" || newRev != "" {
+		t.Fatalf("expected 2 commits with empty oldRev/newRev, got %d (%q..%q)", len(commits), oldRev, newRev)
+	}
+	if len(files) != 2 || files[0].Path != "a.txt" || files[1].Path != "c.txt" {
+		t.Fatalf("expected [a.txt, c.txt], got %+v", files)
+	}
+	if len(fileRevs) != 2 {
+		t.Fatalf("expected fileRevs for both single-commit files, got %+v", fileRevs)
+	}
+}

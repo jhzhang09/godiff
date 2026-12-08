@@ -179,7 +179,32 @@ func (r *Repo) Pull(ctx context.Context, rebase bool) (string, error) {
 	return r.runMutating(ctx, nil, "pull")
 }
 
-// Push pushes the current branch to its upstream (or sets origin/<branch> if unset).
+// DefaultRemote returns "origin" if configured, else the first remote, else "origin".
+func (r *Repo) DefaultRemote() string {
+	out, err := r.Git("remote")
+	if err != nil {
+		return "origin"
+	}
+	first := ""
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		name := strings.TrimSpace(line)
+		if name == "" {
+			continue
+		}
+		if name == "origin" {
+			return "origin"
+		}
+		if first == "" {
+			first = name
+		}
+	}
+	if first != "" {
+		return first
+	}
+	return "origin"
+}
+
+// Push pushes the current branch to its upstream (or sets <defaultRemote>/<branch> if unset).
 func (r *Repo) Push(ctx context.Context, forceWithLease bool) (string, error) {
 	st := r.BranchStatus()
 	args := []string{"push"}
@@ -187,7 +212,7 @@ func (r *Repo) Push(ctx context.Context, forceWithLease bool) (string, error) {
 		args = append(args, "--force-with-lease")
 	}
 	if st.Upstream == "" && st.Branch != "" && !st.Detached {
-		args = append(args, "-u", "origin", st.Branch)
+		args = append(args, "-u", r.DefaultRemote(), st.Branch)
 	}
 	return r.runMutating(ctx, nil, args...)
 }
@@ -277,15 +302,32 @@ func (r *Repo) CheckoutBranch(name string, remote bool) error {
 		return err
 	}
 	// Strip remote prefix (e.g. "origin/feat" -> "feat") so we never land in detached HEAD.
+	remoteName, shortBranch, ok := strings.Cut(name, "/")
 	local := name
-	if _, rest, ok := strings.Cut(name, "/"); ok && rest != "" {
-		local = rest
+	if ok && shortBranch != "" {
+		local = shortBranch
 	}
-	if _, err := r.Git("show-ref", "--verify", "--quiet", "refs/heads/"+local); err == nil {
+	if _, err := r.Git("show-ref", "--verify", "--quiet", "refs/heads/"+local); err != nil {
+		_, err := r.runMutating(context.Background(), nil, "checkout", "-b", local, "--track", name)
+		return err
+	}
+	// Local branch with short name already exists: check if it tracks this exact remote branch.
+	upstream := r.gitString("rev-parse", "--abbrev-ref", "--symbolic-full-name", local+"@{upstream}")
+	if upstream == name {
 		_, err := r.runMutating(context.Background(), nil, "checkout", local)
 		return err
 	}
-	_, err := r.runMutating(context.Background(), nil, "checkout", "-b", local, "--track", name)
+	// Disambiguate when multiple remotes share the same branch name (e.g. upstream/main vs origin/main).
+	if ok && remoteName != "" {
+		alt := remoteName + "-" + local
+		if _, err := r.Git("show-ref", "--verify", "--quiet", "refs/heads/"+alt); err == nil {
+			_, err := r.runMutating(context.Background(), nil, "checkout", alt)
+			return err
+		}
+		_, err := r.runMutating(context.Background(), nil, "checkout", "-b", alt, "--track", name)
+		return err
+	}
+	_, err := r.runMutating(context.Background(), nil, "checkout", local)
 	return err
 }
 
@@ -311,7 +353,9 @@ func (r *Repo) DeleteRemoteBranch(remoteRef string) (string, error) {
 	if !ok || remote == "" || branch == "" {
 		return "", fmt.Errorf("invalid remote branch %q", remoteRef)
 	}
-	return r.runMutating(context.Background(), nil, "push", remote, "--delete", branch)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return r.runMutating(ctx, nil, "push", remote, "--delete", branch)
 }
 
 // MergeBranch merges name into the current branch.
@@ -377,9 +421,11 @@ func (r *Repo) DeleteTag(name string) error {
 	return err
 }
 
-// PushTag pushes a local tag to origin.
+// PushTag pushes a local tag to the repository's default remote.
 func (r *Repo) PushTag(name string) (string, error) {
-	return r.runMutating(context.Background(), nil, "push", "origin", name)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return r.runMutating(ctx, nil, "push", r.DefaultRemote(), name)
 }
 
 // StashEntry describes one entry in `git stash list`.
@@ -494,14 +540,36 @@ func (r *Repo) Reset(rev, mode string) (string, error) {
 }
 
 // CommitAmend amends the latest commit with message and optional paths.
+// When paths are specified, only those paths are amended so unrelated staged files stay untouched.
 func (r *Repo) CommitAmend(message string, paths []string) (string, error) {
-	for _, p := range paths {
-		if _, err := r.runMutating(context.Background(), nil, "add", "-A", "--", p); err != nil {
+	msgFile, err := os.CreateTemp("", "godiff-amend-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(msgFile.Name())
+	if _, err := msgFile.WriteString(message); err != nil {
+		msgFile.Close()
+		return "", err
+	}
+	msgFile.Close()
+
+	if len(paths) > 0 {
+		var buf bytes.Buffer
+		for _, p := range paths {
+			buf.WriteString(p)
+			buf.WriteByte(0)
+		}
+		if _, err := run(context.Background(), r.Root, bytes.NewReader(buf.Bytes()), "--literal-pathspecs", "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
 			return "", err
 		}
+		out, err := run(context.Background(), r.Root, bytes.NewReader(buf.Bytes()), "--literal-pathspecs", "commit", "--amend", "-F", msgFile.Name(), "--pathspec-from-file=-", "--pathspec-file-nul")
+		r.recordCmd([]string{"commit", "--amend", "-m", message}, out, err)
+		if err != nil {
+			return strings.TrimSpace(string(out)), err
+		}
+		return r.gitString("rev-parse", "--short", "HEAD"), nil
 	}
-	args := []string{"commit", "--amend", "-m", message}
-	out, err := r.runMutating(context.Background(), nil, args...)
+	out, err := r.runMutating(context.Background(), nil, "commit", "--amend", "-F", msgFile.Name())
 	if err != nil {
 		return out, err
 	}

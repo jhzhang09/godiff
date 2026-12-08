@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -29,7 +30,7 @@ func (w *window) view() {
 		w.toolbar()
 		ui.Box().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 			ui.Dynamic(func() {
-				isGit3Col := w.tab.Get() == 1 && !w.walkthroughMode.Get() && !w.commitOpen.Get() && w.sourceSig.Get().kind != sourcePlan
+				isGit3Col := w.tab.Get() == 1 && !w.commitOpen.Get() && w.sourceSig.Get().kind != sourcePlan
 				rightArea := func() {
 					if isGit3Col {
 						ui.Split(w.gitLogWidth, func() {
@@ -69,31 +70,34 @@ func (w *window) view() {
 	w.repoSwitcherDialog()
 	w.askAIDialog()
 	w.gitDialogs()
+	w.commitPickerDialog()
 	w.mergePRDialog()
 	w.reviewDialog()
 	w.definitionDialog()
 
-	// Discard comment confirmation
-	ui.AlertDialog(w.discardOpen, w.tPeek("alert.discard_comment_title"), w.tPeek("alert.discard_comment_msg"),
-		ui.AlertButton{Label: w.tPeek("commit.cancel"), OnClick: func() { w.discardComment.Set(nil) }},
-		ui.AlertButton{Label: w.tPeek("diff.discard"), Destructive: true, OnClick: func() {
-			if cm := w.discardComment.Peek(); cm != nil {
-				w.deleteComment(cm)
-				w.discardComment.Set(nil)
-			}
-		}},
-	)
+	ui.Dynamic(func() {
+		// Discard comment confirmation
+		ui.AlertDialog(w.discardOpen, w.t("alert.discard_comment_title"), w.t("alert.discard_comment_msg"),
+			ui.AlertButton{Label: w.t("commit.cancel"), OnClick: func() { w.discardComment.Set(nil) }},
+			ui.AlertButton{Label: w.t("diff.discard"), Destructive: true, OnClick: func() {
+				if cm := w.discardComment.Peek(); cm != nil {
+					w.deleteComment(cm)
+					w.discardComment.Set(nil)
+				}
+			}},
+		)
 
-	// Unsaved edits confirmation
-	ui.AlertDialog(w.unsavedDialog, w.tPeek("alert.unsaved_title"), w.tPeek("alert.unsaved_msg"),
-		ui.AlertButton{Label: w.tPeek("commit.cancel"), OnClick: func() { w.unsavedAction = nil }},
-		ui.AlertButton{Label: w.tPeek("diff.discard"), Destructive: true, OnClick: func() {
-			if fn := w.unsavedAction; fn != nil {
-				w.unsavedAction = nil
-				fn()
-			}
-		}},
-	)
+		// Unsaved edits confirmation
+		ui.AlertDialog(w.unsavedDialog, w.t("alert.unsaved_title"), w.t("alert.unsaved_msg"),
+			ui.AlertButton{Label: w.t("commit.cancel"), OnClick: func() { w.unsavedAction = nil }},
+			ui.AlertButton{Label: w.t("diff.discard"), Destructive: true, OnClick: func() {
+				if fn := w.unsavedAction; fn != nil {
+					w.unsavedAction = nil
+					fn()
+				}
+			}},
+		)
+	})
 }
 
 func (w *window) toolbar() {
@@ -189,104 +193,104 @@ func (w *window) toolbar() {
 
 		ui.Box().Style(s.Grow(1))
 
-		// Center 3-workspace segmented pill (Changes | Git | PRs) + independent ✦ AI Walkthrough tech pill
+		// Center 4-workspace segmented pill (Changes | Git | PRs | ✦ AI)
 		ui.Show(func() bool { return w.sourceSig.Get().kind != sourcePlan }, func() {
-			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-				ui.Row().Style(s.Padding(3), s.Radius(10), s.Background(pal.pill), s.Gap(2), s.NoShrink(true)).Children(func() {
-					// Changes (Working Tree) with live uncommitted count badge
-					chActive := func() bool { return !w.walkthroughMode.Get() && w.tab.Get() == 0 }
-					ui.ButtonBase().Label(func() string { return w.t("tab.tree") }).
-						Style(
-							s.Padding(4, 10),
-							s.Radius(7),
-							s.Gap(5),
-							s.Align(s.Center),
-							s.NoShrink(true),
-							s.Background(func() s.Color {
-								if chActive() {
-									return pal.surfaceElevated
-								}
-								return s.Transparent
-							}),
-							s.Hover(s.Background(pal.hover)),
-						).OnClick(w.switchToFiles).Children(func() {
-						ui.Icon(iconTree).Style(s.Width(13), s.Height(13), s.TextColor(func() s.Color {
+			ui.Row().Style(s.Padding(3), s.Radius(10), s.Background(pal.pill), s.Gap(2), s.NoShrink(true)).Children(func() {
+				// Changes (Working Tree) with live uncommitted count badge
+				chActive := func() bool { return w.tab.Get() == 0 }
+				ui.ButtonBase().Label(func() string { return w.t("tab.tree") }).
+					Style(
+						s.Padding(4, 10),
+						s.Radius(7),
+						s.Gap(5),
+						s.Align(s.Center),
+						s.NoShrink(true),
+						s.Background(func() s.Color {
+							if chActive() {
+								return pal.surfaceElevated
+							}
+							return s.Transparent
+						}),
+						s.Hover(s.Background(pal.hover)),
+					).OnClick(w.switchToFiles).Children(func() {
+					ui.Icon(iconTree).Style(s.Width(13), s.Height(13), s.TextColor(func() s.Color {
+						if chActive() {
+							return pal.inkPrimary
+						}
+						return s.Palette.TextMuted
+					}))
+					ui.Text(func() string { return w.t("tab.tree") }).Style(s.FontSize(12), s.SingleLine(true),
+						s.FontWeight(func() s.Weight {
+							if chActive() {
+								return s.Semibold
+							}
+							return s.Regular
+						}),
+						s.TextColor(func() s.Color {
 							if chActive() {
 								return pal.inkPrimary
 							}
 							return s.Palette.TextMuted
-						}))
-						ui.Text(func() string { return w.t("tab.tree") }).Style(s.FontSize(12), s.SingleLine(true),
-							s.FontWeight(func() s.Weight {
-								if chActive() {
-									return s.Semibold
-								}
-								return s.Regular
-							}),
-							s.TextColor(func() s.Color {
-								if chActive() {
-									return pal.inkPrimary
-								}
-								return s.Palette.TextMuted
-							}),
-						)
-						ui.Show(func() bool {
-							return w.sourceSig.Get().kind == sourceWorkingTree && len(w.filesSig.Get()) > 0
-						}, func() {
-							ui.Text(func() string { return fmt.Sprintf("%d", len(w.filesSig.Get())) }).
-								Style(s.Font(w.codeFont()), s.FontSize(10), s.FontWeight(s.Semibold),
-									s.Padding(1, 5), s.Radius(6),
-									s.Background(s.Palette.Accent.Alpha(0.14)), s.TextColor(s.Palette.Accent))
-						}, nil)
-					})
-
-					modeTab(func() string { return w.t("tab.git") }, iconBranch, func() bool {
-						return !w.walkthroughMode.Get() && w.tab.Get() == 1
-					}, w.switchToGit)
-
-					modeTab(func() string { return w.t("tab.reviews") }, iconPull, func() bool {
-						return !w.walkthroughMode.Get() && w.tab.Get() == 2
-					}, w.switchToPulls)
+						}),
+					)
+					ui.Show(func() bool {
+						return w.sourceSig.Get().kind == sourceWorkingTree && len(w.filesSig.Get()) > 0
+					}, func() {
+						ui.Text(func() string { return fmt.Sprintf("%d", len(w.filesSig.Get())) }).
+							Style(s.Font(w.codeFont()), s.FontSize(10), s.FontWeight(s.Semibold),
+								s.Padding(1, 5), s.Radius(6),
+								s.Background(s.Palette.Accent.Alpha(0.14)), s.TextColor(s.Palette.Accent))
+					}, nil)
 				})
 
-				// Independent tech-forward AI Walkthrough mode toggle
-				wtOn := func() bool { return w.walkthroughMode.Get() }
-				ui.ButtonBase().Label(func() string { return w.t("tab.walkthrough") }).
-					Tooltip(func() string { return w.t("tab.walkthrough_tip") }).
+				modeTab(func() string { return w.t("tab.git") }, iconBranch, func() bool {
+					return w.tab.Get() == 1
+				}, w.switchToGit)
+
+				modeTab(func() string { return w.t("tab.reviews") }, iconPull, func() bool {
+					return w.tab.Get() == 2
+				}, w.switchToPulls)
+
+				// 4th equal workspace tab: ✦ AI Studio (with live running indicator)
+				aiActive := func() bool { return w.tab.Get() == 3 }
+				ui.ButtonBase().Label(func() string { return w.t("tab.ai") }).
+					Tooltip(func() string { return w.t("tab.ai_tip") }).
 					Style(
-						s.Height(30),
-						s.Padding(0, 11),
-						s.Radius(99),
+						s.Padding(4, 10),
+						s.Radius(7),
 						s.Gap(5),
 						s.Align(s.Center),
 						s.NoShrink(true),
-						s.BorderWidth(1),
-						s.BorderColor(func() s.Color {
-							if wtOn() {
-								return pal.violet.Alpha(0.55)
-							}
-							return pal.cardBorder
-						}),
 						s.Background(func() s.Color {
-							if wtOn() {
-								return pal.violet.Alpha(0.14)
+							if aiActive() {
+								return pal.surfaceElevated
 							}
-							return pal.codeBg
+							return s.Transparent
 						}),
-						s.Hover(s.Background(pal.violet.Alpha(0.10))),
-					).OnClick(w.toggleWalkthrough).Children(func() {
-					ui.Icon(iconSparkle).Style(s.Width(13), s.Height(13), s.TextColor(pal.violet))
-					ui.Text(func() string { return w.t("tab.walkthrough") }).Style(
-						s.FontSize(12),
-						s.SingleLine(true),
+						s.Hover(s.Background(pal.hover)),
+					).OnClick(w.switchToAI).Children(func() {
+					ui.Dynamic(func() {
+						_ = w.aiTick.Get()
+						if w.runningAIJobCount() > 0 {
+							ui.Spinner().Style(s.Width(12), s.Height(12))
+						} else {
+							ui.Icon(iconSparkle).Style(s.Width(13), s.Height(13), s.TextColor(func() s.Color {
+								if aiActive() {
+									return pal.violet
+								}
+								return s.Palette.TextMuted
+							}))
+						}
+					})
+					ui.Text(func() string { return w.t("tab.ai") }).Style(s.FontSize(12), s.SingleLine(true),
 						s.FontWeight(func() s.Weight {
-							if wtOn() {
+							if aiActive() {
 								return s.Semibold
 							}
-							return s.Medium
+							return s.Regular
 						}),
 						s.TextColor(func() s.Color {
-							if wtOn() {
+							if aiActive() {
 								return pal.violet
 							}
 							return s.Palette.TextMuted
@@ -331,6 +335,8 @@ func (w *window) toolbar() {
 			switch src.kind {
 			case sourceCommit:
 				chip(pal, iconCommit, shortHash(src.ref), pal.ref)
+			case sourceCommits:
+				chip(pal, iconCommit, w.tf("git.commits_chip", len(strings.Split(src.ref, ","))), pal.ref)
 			case sourceBranch:
 				chip(pal, iconBranch, "vs "+src.ref, pal.ref)
 			case sourceRange:
@@ -349,7 +355,7 @@ func (w *window) toolbar() {
 		})
 
 		ui.Show(func() bool {
-			return w.repo != nil && w.sourceSig.Get().kind != sourceWorkingTree
+			return w.repo != nil && w.sourceSig.Get().kind != sourceWorkingTree && w.tab.Get() == 0
 		}, func() {
 			ui.Button(func() string { return "← " + w.t("nav.working_tree") }).Tooltip(func() string { return w.t("toolbar.return_worktree") }).OnClick(func() {
 				w.setSource(w.launchWorkTree())
@@ -460,8 +466,22 @@ func (w *window) mainArea() {
 					w.commitView()
 					return
 				}
-				if w.sourceSig.Get().kind == sourcePlan {
+				src := w.sourceSig.Get()
+				if src.kind == sourcePlan {
 					w.planSurface()
+					return
+				}
+				tab := w.tab.Get()
+				if tab == 3 {
+					w.aiStudioMain(pal)
+					return
+				}
+				if tab == 2 && src.kind != sourcePull && src.kind != sourceMergeRequest {
+					w.reviewsEmptySurface(pal)
+					return
+				}
+				if tab == 1 && src.kind != sourceCommit && src.kind != sourceCommits && src.kind != sourceBranch && src.kind != sourceRange && src.kind != sourceStash {
+					w.gitEmptySurface(pal)
 					return
 				}
 				if err := w.loadErrSig.Get(); err != nil {
@@ -475,10 +495,6 @@ func (w *window) mainArea() {
 				}
 				if len(files) == 0 {
 					w.emptySurface()
-					return
-				}
-				if w.walkthroughMode.Get() {
-					w.walkthroughSurface()
 					return
 				}
 				w.diffSurface()
@@ -519,6 +535,8 @@ func (w *window) emptySurface() {
 			cm := w.commitSig.Get()
 			if src.kind == sourceCommit && cm != nil {
 				w.commitBanner(cm)
+			} else if src.kind == sourceCommits {
+				w.multiCommitBanner(pal, w.commitsSig.Get())
 			} else if src.kind == sourceBranch && src.ref != "" {
 				w.branchCompareBanner(pal, src.ref)
 			} else if src.kind == sourceStash && src.ref != "" {
@@ -529,7 +547,7 @@ func (w *window) emptySurface() {
 			ui.Icon(iconCheckCircle).Style(s.Width(30), s.Height(30), s.TextColor(s.Palette.TextMuted))
 			ui.Text(func() string {
 				switch w.sourceSig.Get().kind {
-				case sourceCommit:
+				case sourceCommit, sourceCommits:
 					return w.t("git.empty_commit")
 				case sourceBranch:
 					return w.t("git.empty_branch_diff")
@@ -569,10 +587,41 @@ func (w *window) emptySurface() {
 							}
 						}
 						ui.Button(w.t("empty.browse_history")).OnClick(w.switchToHistory)
-						ui.Button(w.t("tab.git")).OnClick(w.switchToGit)
 					})
 				})
 			}, nil)
+		})
+	})
+}
+
+func (w *window) gitEmptySurface(pal *palette) {
+	ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(12), s.Padding(24)).Children(func() {
+		ui.Icon(iconBranch).Style(s.Width(32), s.Height(32), s.TextColor(s.Palette.TextMuted))
+		ui.Text(w.t("git.empty_workspace_title")).Style(s.FontSize(16), s.FontWeight(s.Bold))
+		ui.Text(w.t("git.empty_workspace_desc")).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
+		ui.Dynamic(func() {
+			commits := w.historySig.Get()
+			if len(commits) > 0 {
+				latest := commits[0]
+				ui.PrimaryButton(fmt.Sprintf("%s (%s)", w.t("git.inspect_latest"), latest.Short)).OnClick(func() {
+					w.setSource(source{kind: sourceCommit, ref: latest.Hash})
+				})
+			}
+		})
+	})
+}
+
+func (w *window) reviewsEmptySurface(pal *palette) {
+	ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(12), s.Padding(24)).Children(func() {
+		ui.Icon(iconPull).Style(s.Width(32), s.Height(32), s.TextColor(s.Palette.TextMuted))
+		ui.Text(w.t("pr.empty_workspace_title")).Style(s.FontSize(16), s.FontWeight(s.Bold))
+		ui.Text(w.t("pr.empty_workspace_desc")).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
+		ui.Button(w.t("pr.open_by_number")).OnClick(func() {
+			if w.gl.ok() {
+				w.openDialog(dialogMerge)
+			} else {
+				w.openDialog(dialogPull)
+			}
 		})
 	})
 }
@@ -591,7 +640,7 @@ func (w *window) shortcuts() {
 	ui.Shortcut(ui.Cmd, ui.Key1, w.switchToFiles)
 	ui.Shortcut(ui.Cmd, ui.Key2, w.switchToGit)
 	ui.Shortcut(ui.Cmd, ui.Key3, w.switchToPulls)
-	ui.Shortcut(ui.Cmd, ui.Key4, w.switchToGitBranches)
+	ui.Shortcut(ui.Cmd, ui.Key4, w.switchToAI)
 	ui.Shortcut(ui.Alt, ui.KeyZ, toggleWrap)
 	ui.Shortcut(ui.Cmd, ui.KeyEqual, func() { changeFontSize(1) })
 	ui.Shortcut(ui.Cmd, ui.KeyMinus, func() { changeFontSize(-1) })
@@ -624,7 +673,7 @@ func (w *window) shortcuts() {
 		}
 	})
 	ui.Shortcut(0, ui.KeyEnter, func() {
-		if c.FocusTakesText() || len(w.files) == 0 {
+		if c.FocusTakesText() || len(w.files) == 0 || w.tab.Peek() == 3 || w.commitOpen.Peek() || w.anyDialogOpen() {
 			return
 		}
 		cur := w.currentFile.Peek()
@@ -715,8 +764,7 @@ func (w *window) shortcutsHelp() {
 					rows: [][2]string{
 						{"⌘K", w.t("shortcuts.cmd_bar")},
 						{"⌘P", w.t("shortcuts.filter_files")},
-						{"⌘1 / ⌘2 / ⌘3", w.t("shortcuts.switch_tabs")},
-						{"⌘4", w.t("shortcuts.git_branches")},
+						{"⌘1 / ⌘2 / ⌘3 / ⌘4", w.t("shortcuts.switch_tabs")},
 						{"⌘⇧B", w.t("shortcuts.toggle_sidebar")},
 						{"?", w.t("shortcuts.show_help")},
 					},
@@ -781,6 +829,22 @@ func chip[T ui.StringValue](pal *palette, ic *ui.SVG, text T, col s.Color) {
 		ui.Icon(ic).Style(s.Width(12), s.Height(12), s.TextColor(col))
 		ui.Text(text).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(col))
 	})
+}
+
+func (w *window) anyDialogOpen() bool {
+	sigs := []*ui.Signal[bool]{
+		w.settingsOpen, w.helpOpen, w.dialogOpen, w.globalSearchOpen,
+		w.repoSwitcherOpen, w.askAIOpen, w.commitPickerOpen, w.branchPopOpen,
+		w.submitOpen, w.mergePROpen, w.defOpen, w.discardOpen, w.unsavedDialog,
+		w.newBranchOpen, w.renameBranchOpen, w.stashSaveOpen, w.newTagOpen,
+		w.resetDialogOpen, w.discardFileOpen, w.gitConfirmOpen,
+	}
+	for _, sig := range sigs {
+		if sig != nil && sig.Peek() {
+			return true
+		}
+	}
+	return w.cmdState != nil && w.cmdState.Open != nil && w.cmdState.Open.Peek()
 }
 
 func timeNow() time.Time {

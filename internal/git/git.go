@@ -6,6 +6,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -497,6 +499,131 @@ func (r *Repo) CommitDiff(c Commit, opts Options) ([]*diff.File, error) {
 	return files, nil
 }
 
+// MultiCommitDiff returns the combined diff of one or more commits.
+// When the commits form a contiguous chain, a single net diff from the oldest
+// commit's first parent to the newest commit is returned with non-empty oldRev/newRev.
+// Otherwise, per-commit diffs are merged by path and fileRevs records single-commit
+// revision pairs where available.
+func (r *Repo) MultiCommitDiff(hashes []string, opts Options) (files []*diff.File, commits []Commit, oldRev, newRev string, fileRevs map[string][2]string, err error) {
+	seen := map[string]bool{}
+	var uniq []string
+	for _, h := range hashes {
+		h = strings.TrimSpace(h)
+		if h == "" || seen[h] {
+			continue
+		}
+		seen[h] = true
+		uniq = append(uniq, h)
+	}
+	if len(uniq) == 0 {
+		return nil, nil, "", "", nil, errors.New("no commits selected")
+	}
+
+	ordered := uniq
+	if len(uniq) > 1 {
+		args := append([]string{"rev-list", "--no-walk", "--reverse"}, uniq...)
+		if out, rErr := r.Git(args...); rErr == nil {
+			var revList []string
+			for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+				if s := strings.TrimSpace(line); s != "" {
+					revList = append(revList, s)
+				}
+			}
+			if len(revList) == len(uniq) {
+				ordered = revList
+			}
+		}
+	}
+
+	for _, h := range ordered {
+		c, cErr := r.CommitInfo(h)
+		if cErr != nil {
+			return nil, nil, "", "", nil, cErr
+		}
+		commits = append(commits, c)
+	}
+
+	if len(commits) == 1 {
+		c := commits[0]
+		files, err = r.CommitDiff(c, opts)
+		if err != nil {
+			return nil, commits, "", "", nil, err
+		}
+		oldRev = EmptyTree
+		if len(c.Parents) > 0 {
+			oldRev = c.Parents[0]
+		}
+		return files, commits, oldRev, c.Hash, nil, nil
+	}
+
+	oldest := commits[0]
+	newest := commits[len(commits)-1]
+	base := EmptyTree
+	if len(oldest.Parents) > 0 {
+		base = oldest.Parents[0]
+	}
+
+	contiguous := false
+	countArg := newest.Hash
+	if base != EmptyTree {
+		countArg = base + ".." + newest.Hash
+	}
+	if out, cErr := r.Git("rev-list", "--count", countArg); cErr == nil {
+		if n, pErr := strconv.Atoi(strings.TrimSpace(string(out))); pErr == nil && n == len(commits) {
+			contiguous = true
+		}
+	}
+
+	if contiguous {
+		args := append(diffArgs(opts), base, newest.Hash, "--")
+		out, dErr := r.Git(args...)
+		if dErr != nil {
+			return nil, commits, "", "", nil, dErr
+		}
+		files = diff.Parse(out)
+		r.markGenerated(files, newest.Hash)
+		SortFiles(files)
+		return files, commits, base, newest.Hash, nil, nil
+	}
+
+	byPath := map[string]*diff.File{}
+	touchCount := map[string]int{}
+	fileRevs = map[string][2]string{}
+	for _, c := range commits {
+		cFiles, dErr := r.CommitDiff(c, opts)
+		if dErr != nil {
+			return nil, commits, "", "", nil, dErr
+		}
+		cOld := EmptyTree
+		if len(c.Parents) > 0 {
+			cOld = c.Parents[0]
+		}
+		for _, cf := range cFiles {
+			touchCount[cf.Path]++
+			existing := byPath[cf.Path]
+			if existing == nil {
+				cp := *cf
+				cp.Hunks = slices.Clone(cf.Hunks)
+				byPath[cf.Path] = &cp
+				fileRevs[cf.Path] = [2]string{cOld, c.Hash}
+			} else {
+				existing.Hunks = append(existing.Hunks, cf.Hunks...)
+				existing.Additions += cf.Additions
+				existing.Deletions += cf.Deletions
+				sum := sha1.Sum([]byte(existing.Fingerprint + "\x00" + cf.Fingerprint))
+				existing.Fingerprint = hex.EncodeToString(sum[:])
+				delete(fileRevs, cf.Path)
+			}
+		}
+	}
+	for _, f := range byPath {
+		files = append(files, f)
+	}
+	r.markGenerated(files, newest.Hash)
+	SortFiles(files)
+	return files, commits, "", "", fileRevs, nil
+}
+
 // MergeBase returns the merge base of two revisions.
 func (r *Repo) MergeBase(a, b string) (string, error) {
 	out, err := r.Git("merge-base", a, b)
@@ -659,6 +786,13 @@ func (r *Repo) StagePatch(patch string) error {
 // UnstagePatch reverses a unified diff patch from the index.
 func (r *Repo) UnstagePatch(patch string) error {
 	_, err := run(context.Background(), r.Root, strings.NewReader(patch), "apply", "--cached", "-R", "--unidiff-zero", "-")
+	return err
+}
+
+// DiscardPatch reverses a unified diff patch from the working tree.
+func (r *Repo) DiscardPatch(patch string) error {
+	out, err := run(context.Background(), r.Root, strings.NewReader(patch), "apply", "-R", "--unidiff-zero", "-")
+	r.recordCmd([]string{"apply", "-R", "--unidiff-zero", "-"}, out, err)
 	return err
 }
 

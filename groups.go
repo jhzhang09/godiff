@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 
@@ -108,9 +107,7 @@ func (w *window) grouping() groupMode {
 
 func (w *window) chooseGrouping(mode groupMode) {
 	if mode == groupAI && w.analysisResult() == nil {
-		st := w.analysisFor(w.source)
-		st.offered = true
-		w.analysisTick.Update(func(n int) int { return n + 1 })
+		w.openAIForSource(w.currentTargetSource(), aiModeReview, false)
 		return
 	}
 	w.groupPrefSig.Set(mode)
@@ -251,16 +248,21 @@ func (w *window) groupHeaderCard(gi int, g fileGroup, members []int) {
 			viewed++
 		}
 	}
-	ui.Row().Style(s.Padding(8, 12), s.Radius(8), s.Gap(8), s.Align(s.Center),
+	ui.Column().Style(s.Width(s.Fill), s.Padding(10, 14), s.Radius(8), s.Gap(4),
 		s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
-		ui.Text(g.label).Style(s.FontSize(13), s.FontWeight(s.Bold))
-		if g.critical {
-			ui.Text(w.t("diff.critical")).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.Padding(1, 6), s.Radius(5),
-				s.Background(pal.delBg), s.TextColor(pal.delText))
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Text(g.label).Style(s.FontSize(13), s.FontWeight(s.Bold), s.NoShrink(true))
+			if g.critical {
+				ui.Text(w.t("diff.critical")).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.Padding(1, 6), s.Radius(5),
+					s.Background(pal.delBg), s.TextColor(pal.delText), s.NoShrink(true))
+			}
+			ui.Box().Style(s.Grow(1))
+			ui.Text(w.tf("diff.group_viewed", viewed, len(members))).
+				Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+		})
+		if strings.TrimSpace(g.summary) != "" {
+			ui.Text(g.summary).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Width(s.Fill))
 		}
-		ui.Text(g.summary).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.NoWrap(true))
-		ui.Text(fmt.Sprintf("%d/%d viewed", viewed, len(members))).
-			Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 	})
 	_ = gi
 }

@@ -228,7 +228,7 @@ func (w *window) generateCommitMsg() {
 	}
 	a, ok := w.chosenAgent()
 	if !ok {
-		w.commitErr.Set("No AI agent installed (install claude, codex, opencode, pi, or agy)")
+		w.commitErr.Set(w.tPeek("commit.no_agent"))
 		return
 	}
 	var reqFiles []agent.File
@@ -289,7 +289,7 @@ func (w *window) makeCommit() {
 	w.commitOutput.Set("")
 	go func() {
 		var hash, out string
-		var err error
+		var err, pushErr error
 		if amend {
 			hash, err = w.repo.CommitAmend(msg, paths)
 		} else {
@@ -298,7 +298,7 @@ func (w *window) makeCommit() {
 		if err == nil && pushAfter {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			out, err = w.repo.Push(ctx, false)
+			out, pushErr = w.repo.Push(ctx, false)
 		}
 		w.postUI(func() {
 			w.commitBusy.Set(false)
@@ -314,10 +314,10 @@ func (w *window) makeCommit() {
 			w.commitSubject.Set("")
 			w.commitBody.Set("")
 			w.commitAmend.Set(false)
-			w.clearWalkthroughFor(source{kind: sourceWorkingTree})
 			w.refresh()
-			w.refreshGitWorkflow()
-			go w.loadHistory()
+			if pushErr != nil {
+				w.commitErr.Set(w.tf("commit.push_failed", hash, pushErr.Error()))
+			}
 		})
 	}()
 }

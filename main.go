@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/egoist/godiff/internal/agent"
 	"github.com/egoist/godiff/internal/diff"
 	"github.com/egoist/godiff/internal/git"
 	"github.com/egoist/godiff/internal/github"
@@ -310,7 +311,8 @@ func openWindowWithOpts(dir string, src source, walkthrough bool, agentName stri
 		w := newWindow(repo, src)
 		w.agentOverride = agentName
 		if walkthrough {
-			w.walkthroughMode.Set(true)
+			w.tab.Set(3)
+			w.aiViewMode.Set(aiModeWalkthrough)
 			w.autoWalkthrough = true
 		}
 		w.open()
@@ -374,7 +376,10 @@ func (w *window) writeShareHTML(dst string) error {
 			})
 		}
 	}
-	var wt = w.walkthroughFor(w.source).result
+	var wt *agent.Walkthrough
+	if rt := w.findLatestSessionForSource(w.source, true); rt != nil && rt.session != nil {
+		wt = rt.session.Walkthrough
+	}
 	htmlBytes, err := share.RenderHTML(share.ExportOptions{
 		Title:       w.title(),
 		Branch:      w.branch,

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -11,12 +12,43 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 )
 
+type askAITurn struct {
+	Question string
+	Answer   string
+	Agent    string
+	Model    string
+}
+
 func (w *window) openAskAI(f *fileState) {
 	w.askAIFile.Set(f)
 	w.askAIQuestion.Set("")
 	w.askAIAnswer.Set("")
 	w.askAIErr.Set("")
 	w.askAIOpen.Set(true)
+	if w.askAITick != nil {
+		w.askAITick.Update(func(n int) int { return n + 1 })
+	}
+}
+
+func (w *window) stopAskAI() {
+	w.askAIGen++
+	if w.askAICancel != nil {
+		w.askAICancel()
+		w.askAICancel = nil
+	}
+	w.askAIBusy.Set(false)
+}
+
+func (w *window) clearAskAIHistory() {
+	f := w.askAIFile.Peek()
+	if f != nil && w.askAIHistory != nil {
+		delete(w.askAIHistory, f.Path)
+	}
+	w.askAIAnswer.Set("")
+	w.askAIErr.Set("")
+	if w.askAITick != nil {
+		w.askAITick.Update(func(n int) int { return n + 1 })
+	}
 }
 
 func (w *window) runAskAI(question string) {
@@ -38,35 +70,68 @@ func (w *window) runAskAI(question string) {
 	if w.repo != nil {
 		dir = w.repo.Root
 	}
-	custom := strings.TrimSpace(w.settingsSnapshot().WalkthroughPrompt)
-	if rules, _ := agent.LoadRepoRules(dir); rules != "" {
-		if custom != "" {
-			custom += "\n\n" + rules
-		} else {
-			custom = rules
-		}
-	}
+	custom, _ := agent.LoadRepoRules(dir)
 	snippet := formatFilePatch(f)
 	model := w.settingsSnapshot().AIModel
 
+	// Include recent conversation turns for follow-up context.
+	promptQ := q
+	if w.askAIHistory != nil {
+		if turns := w.askAIHistory[f.Path]; len(turns) > 0 {
+			var hist strings.Builder
+			hist.WriteString("Previous conversation about this file:\n")
+			start := max(0, len(turns)-4)
+			for _, t := range turns[start:] {
+				fmt.Fprintf(&hist, "User: %s\nAssistant: %s\n\n", t.Question, t.Answer)
+			}
+			hist.WriteString("Follow-up question: ")
+			hist.WriteString(q)
+			promptQ = hist.String()
+		}
+	}
+
+	w.askAIGen++
+	gen := w.askAIGen
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	w.askAICancel = cancel
+	path := f.Path
+
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
 		ans, err := agent.Ask(ctx, a, agent.AskRequest{
 			Dir:          dir,
 			Model:        model,
-			Path:         f.Path,
+			Path:         path,
 			DiffSnippet:  snippet,
-			Question:     q,
+			Question:     promptQ,
 			CustomPrompt: custom,
 		}, nil)
 		w.postWork(func() {
-			w.askAIBusy.Set(false)
-			if err != nil {
-				w.askAIErr.Set(err.Error())
+			if gen != w.askAIGen {
 				return
 			}
+			w.askAIBusy.Set(false)
+			w.askAICancel = nil
+			if err != nil {
+				if ctx.Err() == nil {
+					w.askAIErr.Set(err.Error())
+				}
+				return
+			}
+			if w.askAIHistory == nil {
+				w.askAIHistory = map[string][]askAITurn{}
+			}
+			w.askAIHistory[path] = append(w.askAIHistory[path], askAITurn{
+				Question: q,
+				Answer:   ans,
+				Agent:    a.Label,
+				Model:    model,
+			})
 			w.askAIAnswer.Set(ans)
+			w.askAIQuestion.Set("")
+			if w.askAITick != nil {
+				w.askAITick.Update(func(n int) int { return n + 1 })
+			}
 		})
 	}()
 }
@@ -74,7 +139,7 @@ func (w *window) runAskAI(question string) {
 func (w *window) askAIDialog() {
 	ui.Dialog(w.askAIOpen, func(panel ui.Element) {
 		pal := paletteFor(ui.Current().Theme())
-		panel.Style(append(roostDialogPanelStyle(pal, 620), s.MaxHeight(540))...).Children(func() {
+		panel.Style(append(roostDialogPanelStyle(pal, 660), s.MaxHeight(600))...).Children(func() {
 			roostDialogHeader(pal, iconSparkle, func() string {
 				if f := w.askAIFile.Get(); f != nil {
 					return w.t("diff.ask_ai") + " · " + f.Path
@@ -82,10 +147,23 @@ func (w *window) askAIDialog() {
 				return w.t("diff.ask_ai")
 			}, func() { w.askAIOpen.Set(false) })
 
+			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
+				w.agentMenu()
+				w.modelMenu()
+				ui.Box().Style(s.Grow(1))
+				ui.Dynamic(func() {
+					_ = w.askAITick.Get()
+					f := w.askAIFile.Get()
+					if f != nil && w.askAIHistory != nil && len(w.askAIHistory[f.Path]) > 0 {
+						ui.Button(w.t("ask.clear_chat")).OnClick(w.clearAskAIHistory)
+					}
+				})
+			})
+
 			ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
 				for _, key := range []string{"ask.preset_explain", "ask.preset_bugs", "ask.preset_refactor"} {
 					p := w.t(key)
-					ui.Button(p).OnClick(func() {
+					ui.Button(p).Disabled(w.askAIBusy).OnClick(func() {
 						w.askAIQuestion.Set(p)
 						w.runAskAI(p)
 					})
@@ -96,12 +174,11 @@ func (w *window) askAIDialog() {
 			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 				ui.TextInput(w.askAIQuestion).Placeholder(func() string { return w.t("ask.placeholder") }).
 					OnSubmit(submit).AutoFocus().Style(s.Grow(1))
-				ui.PrimaryButton(func() string {
-					if w.askAIBusy.Get() {
-						return w.t("ask.asking")
-					}
-					return w.t("ask.ask")
-				}).Disabled(w.askAIBusy).OnClick(submit)
+				ui.Show(w.askAIBusy, func() {
+					ui.Button(w.t("wt.stop")).OnClick(w.stopAskAI)
+				}, func() {
+					ui.PrimaryButton(func() string { return w.t("ask.ask") }).OnClick(submit)
+				})
 			})
 
 			ui.Show(func() bool { return w.askAIErr.Get() != "" }, func() {
@@ -117,22 +194,45 @@ func (w *window) askAIDialog() {
 				})
 			}, nil)
 
-			ui.Show(func() bool { return w.askAIAnswer.Get() != "" }, func() {
-				ui.ScrollView().Style(s.Width(s.Fill), s.Height(260)).Children(func() {
-					ui.Box().Style(s.Width(s.Fill), s.Padding(12), s.Radius(8),
-						s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
-						markdown.View(w.askAIAnswer, w.markdownOptions())
-					})
-				})
-				ui.Row().Style(s.Justify(s.End)).Children(func() {
-					ui.Button(func() string { return w.t("ask.copy_answer") }).OnClick(func() {
-						if c := ui.Current(); c != nil {
-							c.WriteClipboard(w.askAIAnswer.Peek())
-							c.Toast("Copied AI answer")
+			ui.Dynamic(func() {
+				_ = w.askAITick.Get()
+				f := w.askAIFile.Get()
+				var turns []askAITurn
+				if f != nil && w.askAIHistory != nil {
+					turns = w.askAIHistory[f.Path]
+				}
+				if len(turns) == 0 {
+					return
+				}
+				ui.ScrollView().Style(s.Width(s.Fill), s.Height(280)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(10), s.PaddingRight(6)).Children(func() {
+						for _, turn := range turns {
+							tItem := turn
+							ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+								ui.Row().Style(s.Padding(7, 10), s.Radius(8), s.Background(pal.pill), s.Align(s.Center)).Children(func() {
+									ui.Text(tItem.Question).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.Grow(1))
+								})
+								ui.Column().Style(s.Width(s.Fill), s.Padding(12), s.Radius(8), s.Gap(6),
+									s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
+									markdown.View(tItem.Answer, w.markdownOptions())
+									ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+										if tItem.Agent != "" {
+											ui.Text(tItem.Agent).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
+										}
+										ui.Box().Style(s.Grow(1))
+										ui.Button(w.t("ask.copy_answer")).OnClick(func() {
+											if c := ui.Current(); c != nil {
+												c.WriteClipboard(tItem.Answer)
+												c.Toast("Copied AI answer")
+											}
+										})
+									})
+								})
+							})
 						}
 					})
 				})
-			}, nil)
+			})
 		})
 	})
 }

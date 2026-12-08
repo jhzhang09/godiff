@@ -73,11 +73,17 @@ func (w *window) runGitAction(noticePrefix string, fn func() (string, error)) {
 				}
 				w.gitNotice.Set(msg)
 			}
-			w.refreshGitWorkflow()
 			w.refresh()
-			go w.loadHistory()
 		})
 	}()
+}
+
+func isCheckoutDirtyConflict(errMsg string) bool {
+	low := strings.ToLower(errMsg)
+	return strings.Contains(low, "would be overwritten by checkout") ||
+		strings.Contains(low, "local changes to the following files") ||
+		strings.Contains(low, "untracked working tree files") ||
+		strings.Contains(low, "please commit your changes or stash them")
 }
 
 func (w *window) checkoutBranchSafe(name string, remote bool) {
@@ -96,10 +102,12 @@ func (w *window) checkoutBranchSafe(name string, remote bool) {
 			w.gitBusy.Set(false)
 			if err != nil {
 				w.gitErr.Set(err.Error())
-				w.gitCheckoutFailedBranch.Set(name)
-				w.gitCheckoutFailedRemote.Set(remote)
+				if isCheckoutDirtyConflict(err.Error()) {
+					w.gitCheckoutFailedBranch.Set(name)
+					w.gitCheckoutFailedRemote.Set(remote)
+				}
 			} else {
-				w.gitNotice.Set("Checked out " + name)
+				w.gitNotice.Set(w.tf("git.notice_checked_out", name))
 				w.gitSelectedBranch.Set("")
 				if w.source.kind != sourceWorkingTree {
 					w.setSource(source{kind: sourceWorkingTree})
@@ -261,7 +269,7 @@ func (w *window) gitRefsTree(pal *palette) {
 					})
 				}
 				syncBtn(w.t("toolbar.fetch"), func() {
-					w.runGitAction("Fetched remotes", func() (string, error) {
+					w.runGitAction(w.tPeek("git.notice_fetched"), func() (string, error) {
 						ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 						defer cancel()
 						return w.repo.FetchAll(ctx)
@@ -273,7 +281,7 @@ func (w *window) gitRefsTree(pal *palette) {
 				}
 				syncBtn(pullLbl, func() {
 					rebase := w.settingsSnapshot().PullRebase
-					w.runGitAction("Pulled", func() (string, error) {
+					w.runGitAction(w.tPeek("git.notice_pulled"), func() (string, error) {
 						ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 						defer cancel()
 						return w.repo.Pull(ctx, rebase)
@@ -284,7 +292,7 @@ func (w *window) gitRefsTree(pal *palette) {
 					pushLbl = fmt.Sprintf("%s ↑%d", pushLbl, st.Ahead)
 				}
 				syncBtn(pushLbl, func() {
-					w.runGitAction("Pushed", func() (string, error) {
+					w.runGitAction(w.tPeek("git.notice_pushed"), func() (string, error) {
 						ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 						defer cancel()
 						return w.repo.Push(ctx, false)
@@ -310,7 +318,7 @@ func (w *window) gitRefsTree(pal *palette) {
 						target := w.gitCheckoutFailedBranch.Peek()
 						remote := w.gitCheckoutFailedRemote.Peek()
 						w.gitCheckoutFailedBranch.Set("")
-						w.runGitAction("Stashed & switched to "+target, func() (string, error) {
+						w.runGitAction(w.tf("git.notice_stashed_switched", target), func() (string, error) {
 							if err := w.repo.StashSave("auto-stash before switching to "+target, true); err != nil {
 								return "", err
 							}
@@ -529,9 +537,9 @@ func (w *window) gitRefsTree(pal *palette) {
 									m.Item(w.tPeek("git.merge") + "…").OnClick(func() {
 										w.askGitConfirm(
 											w.tPeek("git.merge"),
-											fmt.Sprintf("Merge %s into %s?", br.Name, w.branchSig.Peek()),
+											w.tf("git.confirm_merge", br.Name, w.branchSig.Peek()),
 											func() {
-												w.runGitAction("Merged "+br.Name, func() (string, error) {
+												w.runGitAction(w.tf("git.notice_merged", br.Name), func() (string, error) {
 													return w.repo.MergeBranch(br.Name)
 												})
 											},
@@ -540,9 +548,9 @@ func (w *window) gitRefsTree(pal *palette) {
 									m.Item(w.tPeek("git.rebase") + "…").OnClick(func() {
 										w.askGitConfirm(
 											w.tPeek("git.rebase"),
-											fmt.Sprintf("Rebase %s onto %s?", w.branchSig.Peek(), br.Name),
+											w.tf("git.confirm_rebase", w.branchSig.Peek(), br.Name),
 											func() {
-												w.runGitAction("Rebased onto "+br.Name, func() (string, error) {
+												w.runGitAction(w.tf("git.notice_rebased", br.Name), func() (string, error) {
 													return w.repo.RebaseBranch(br.Name)
 												})
 											},
@@ -560,9 +568,9 @@ func (w *window) gitRefsTree(pal *palette) {
 										m.Item(w.tPeek("git.delete") + "…").OnClick(func() {
 											w.askGitConfirm(
 												w.tPeek("git.delete"),
-												fmt.Sprintf("Delete local branch %s?", br.Name),
+												w.tf("git.confirm_delete_branch", br.Name),
 												func() {
-													w.runGitAction("Deleted "+br.Name, func() (string, error) {
+													w.runGitAction(w.tf("git.notice_deleted", br.Name), func() (string, error) {
 														return "", w.repo.DeleteBranch(br.Name, false)
 													})
 												},
@@ -571,9 +579,9 @@ func (w *window) gitRefsTree(pal *palette) {
 										m.Item(w.tPeek("git.force_delete") + "…").OnClick(func() {
 											w.askGitConfirm(
 												w.tPeek("git.force_delete"),
-												fmt.Sprintf("Force delete branch %s (even if unmerged)?", br.Name),
+												w.tf("git.confirm_force_delete_branch", br.Name),
 												func() {
-													w.runGitAction("Force deleted "+br.Name, func() (string, error) {
+													w.runGitAction(w.tf("git.notice_force_deleted", br.Name), func() (string, error) {
 														return "", w.repo.DeleteBranch(br.Name, true)
 													})
 												},
@@ -585,9 +593,9 @@ func (w *window) gitRefsTree(pal *palette) {
 									m.Item(w.tPeek("git.delete_remote") + "…").OnClick(func() {
 										w.askGitConfirm(
 											w.tPeek("git.delete_remote"),
-											fmt.Sprintf("Delete remote branch %s on remote?", br.Name),
+											w.tf("git.confirm_delete_remote", br.Name),
 											func() {
-												w.runGitAction("Deleted remote "+br.Name, func() (string, error) {
+												w.runGitAction(w.tf("git.notice_deleted_remote", br.Name), func() (string, error) {
 													return w.repo.DeleteRemoteBranch(br.Name)
 												})
 											},
@@ -706,23 +714,23 @@ func (w *window) gitRefsTree(pal *palette) {
 									}).
 									Menu(func(m *ui.Menu) {
 										m.Item(w.tPeek("git.push_tag")).OnClick(func() {
-											w.runGitAction("Pushed tag "+tItem.Name, func() (string, error) {
+											w.runGitAction(w.tf("git.notice_pushed_tag", tItem.Name), func() (string, error) {
 												return w.repo.PushTag(tItem.Name)
 											})
 										})
 										m.Item(w.tPeek("git.copy_name")).OnClick(func() {
 											if c := ui.Current(); c != nil {
 												c.WriteClipboard(tItem.Name)
-												c.Toast("Copied " + tItem.Name)
+												c.Toast(w.tf("git.notice_copied", tItem.Name))
 											}
 										})
 										m.Separator()
 										m.Item(w.tPeek("git.delete") + "…").OnClick(func() {
 											w.askGitConfirm(
 												w.tPeek("git.delete"),
-												fmt.Sprintf("Delete tag %s?", tItem.Name),
+												w.tf("git.confirm_delete_tag", tItem.Name),
 												func() {
-													w.runGitAction("Deleted tag "+tItem.Name, func() (string, error) {
+													w.runGitAction(w.tf("git.notice_deleted_tag", tItem.Name), func() (string, error) {
 														return "", w.repo.DeleteTag(tItem.Name)
 													})
 												},
@@ -790,7 +798,7 @@ func (w *window) gitRefsTree(pal *palette) {
 									}).
 									Menu(func(m *ui.Menu) {
 										m.Item(w.tPeek("git.apply")).OnClick(func() {
-											w.runGitAction("Applied "+entry.Ref, func() (string, error) {
+											w.runGitAction(w.tf("git.notice_applied", entry.Ref), func() (string, error) {
 												return "", w.repo.StashApply(entry.Ref)
 											})
 										})
@@ -798,7 +806,7 @@ func (w *window) gitRefsTree(pal *palette) {
 											if w.source.kind == sourceStash {
 												w.setSource(source{kind: sourceWorkingTree})
 											}
-											w.runGitAction("Popped "+entry.Ref, func() (string, error) {
+											w.runGitAction(w.tf("git.notice_popped", entry.Ref), func() (string, error) {
 												return "", w.repo.StashPop(entry.Ref)
 											})
 										})
@@ -806,12 +814,12 @@ func (w *window) gitRefsTree(pal *palette) {
 										m.Item(w.tPeek("git.drop") + "…").OnClick(func() {
 											w.askGitConfirm(
 												w.tPeek("git.drop"),
-												fmt.Sprintf("Permanently drop %s (%s)?", entry.Ref, entry.Message),
+												w.tf("git.confirm_drop_stash", entry.Ref),
 												func() {
 													if w.source.kind == sourceStash {
 														w.setSource(source{kind: sourceWorkingTree})
 													}
-													w.runGitAction("Dropped "+entry.Ref, func() (string, error) {
+													w.runGitAction(w.tf("git.notice_dropped", entry.Ref), func() (string, error) {
 														return "", w.repo.StashDrop(entry.Ref)
 													})
 												},
@@ -851,24 +859,27 @@ func (w *window) stashBanner(pal *palette, ref string) {
 			}
 			ui.Text(meta).Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 		})
+		ui.Button(w.t("git.ai_review")).OnClick(func() {
+			w.openAIForSource(source{kind: sourceStash, ref: ref}, aiModeReview, true)
+		})
 		ui.Button(w.t("git.apply")).OnClick(func() {
-			w.runGitAction("Applied "+ref, func() (string, error) {
+			w.runGitAction(w.tf("git.notice_applied", ref), func() (string, error) {
 				return "", w.repo.StashApply(ref)
 			})
 		})
 		ui.PrimaryButton(w.t("git.pop")).OnClick(func() {
 			w.setSource(source{kind: sourceWorkingTree})
-			w.runGitAction("Popped "+ref, func() (string, error) {
+			w.runGitAction(w.tf("git.notice_popped", ref), func() (string, error) {
 				return "", w.repo.StashPop(ref)
 			})
 		})
 		ui.Button(w.t("git.drop")).OnClick(func() {
 			w.askGitConfirm(
 				w.t("git.drop"),
-				fmt.Sprintf("Permanently drop %s?", ref),
+				w.tf("git.confirm_drop_stash", ref),
 				func() {
 					w.setSource(source{kind: sourceWorkingTree})
-					w.runGitAction("Dropped "+ref, func() (string, error) {
+					w.runGitAction(w.tf("git.notice_dropped", ref), func() (string, error) {
 						return "", w.repo.StashDrop(ref)
 					})
 				},
@@ -903,15 +914,18 @@ func (w *window) branchCompareBanner(pal *palette, ref string) {
 			ui.Button(w.t("git.merge") + "…").OnClick(func() {
 				w.askGitConfirm(
 					w.t("git.merge"),
-					fmt.Sprintf("Merge %s into %s?", ref, w.branchSig.Peek()),
+					w.tf("git.confirm_merge", ref, w.branchSig.Peek()),
 					func() {
-						w.runGitAction("Merged "+ref, func() (string, error) {
+						w.runGitAction(w.tf("git.notice_merged", ref), func() (string, error) {
 							return w.repo.MergeBranch(ref)
 						})
 					},
 				)
 			})
 		}
+		ui.Button(w.t("git.ai_review")).OnClick(func() {
+			w.openAIForSource(source{kind: sourceBranch, ref: ref}, aiModeReview, true)
+		})
 		ui.Button(w.t("toolbar.return_worktree")).OnClick(func() {
 			w.setSource(w.launchWorkTree())
 		})
@@ -923,9 +937,9 @@ func (w *window) gitReflogList(pal *palette) {
 		ui.Button(w.t("git.undo") + " (HEAD@{1})").OnClick(func() {
 			w.askGitConfirm(
 				w.t("git.undo"),
-				"Reset HEAD back to HEAD@{1} (mixed reset)?",
+				w.tPeek("git.confirm_undo_reflog"),
 				func() {
-					w.runGitAction("Undid last HEAD move", func() (string, error) {
+					w.runGitAction(w.tPeek("git.notice_undid"), func() (string, error) {
 						return w.repo.UndoLastReflog()
 					})
 				},
@@ -1083,7 +1097,7 @@ func (w *window) gitDialogs() {
 				ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
 					ui.Button(w.t("toolbar.fetch")).OnClick(func() {
 						w.branchPopOpen.Set(false)
-						w.runGitAction("Fetched remotes", func() (string, error) {
+						w.runGitAction(w.tPeek("git.notice_fetched"), func() (string, error) {
 							ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 							defer cancel()
 							return w.repo.FetchAll(ctx)
@@ -1092,7 +1106,7 @@ func (w *window) gitDialogs() {
 					ui.Button(fmt.Sprintf("%s (↓%d)", w.t("toolbar.pull"), st.Behind)).OnClick(func() {
 						w.branchPopOpen.Set(false)
 						rebase := w.settingsSnapshot().PullRebase
-						w.runGitAction("Pulled", func() (string, error) {
+						w.runGitAction(w.tPeek("git.notice_pulled"), func() (string, error) {
 							ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 							defer cancel()
 							return w.repo.Pull(ctx, rebase)
@@ -1100,7 +1114,7 @@ func (w *window) gitDialogs() {
 					})
 					ui.PrimaryButton(fmt.Sprintf("%s (↑%d)", w.t("toolbar.push"), st.Ahead)).OnClick(func() {
 						w.branchPopOpen.Set(false)
-						w.runGitAction("Pushed", func() (string, error) {
+						w.runGitAction(w.tPeek("git.notice_pushed"), func() (string, error) {
 							ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 							defer cancel()
 							return w.repo.Push(ctx, false)
@@ -1177,7 +1191,7 @@ func (w *window) gitDialogs() {
 					base := strings.TrimSpace(w.newBranchBase.Peek())
 					w.newBranchOpen.Set(false)
 					if name != "" {
-						w.runGitAction("Created "+name, func() (string, error) {
+						w.runGitAction(w.tf("git.notice_created", name), func() (string, error) {
 							return name, w.repo.CreateBranch(name, base, true)
 						})
 					}
@@ -1250,7 +1264,7 @@ func (w *window) gitDialogs() {
 					msg := strings.TrimSpace(w.newTagMsg.Peek())
 					w.newTagOpen.Set(false)
 					if name != "" {
-						w.runGitAction("Created tag "+name, func() (string, error) {
+						w.runGitAction(w.tf("git.notice_created_tag", name), func() (string, error) {
 							return name, w.repo.CreateTag(name, rev, msg)
 						})
 					}
@@ -1278,7 +1292,7 @@ func (w *window) gitDialogs() {
 					mode := []string{"soft", "mixed", "hard"}[w.resetMode.Peek()]
 					rev := w.resetTargetRev.Peek()
 					w.resetDialogOpen.Set(false)
-					w.runGitAction("Reset ("+mode+")", func() (string, error) {
+					w.runGitAction(w.tf("git.notice_reset", mode), func() (string, error) {
 						return w.repo.Reset(rev, mode)
 					})
 				})
@@ -1286,28 +1300,30 @@ func (w *window) gitDialogs() {
 		})
 	})
 
-	// Unified Git Confirmation Dialog
-	ui.AlertDialog(w.gitConfirmOpen, w.gitConfirmTitle, w.gitConfirmMsg,
-		ui.AlertButton{Label: w.tPeek("commit.cancel"), OnClick: func() { w.gitConfirmAction = nil }},
-		ui.AlertButton{Label: w.tPeek("git.confirm"), Destructive: true, OnClick: func() {
-			if fn := w.gitConfirmAction; fn != nil {
-				w.gitConfirmAction = nil
-				fn()
-			}
-		}},
-	)
+	ui.Dynamic(func() {
+		// Unified Git Confirmation Dialog
+		ui.AlertDialog(w.gitConfirmOpen, w.gitConfirmTitle, w.gitConfirmMsg,
+			ui.AlertButton{Label: w.t("commit.cancel"), OnClick: func() { w.gitConfirmAction = nil }},
+			ui.AlertButton{Label: w.t("git.confirm"), Destructive: true, OnClick: func() {
+				if fn := w.gitConfirmAction; fn != nil {
+					w.gitConfirmAction = nil
+					fn()
+				}
+			}},
+		)
 
-	// Discard File Confirmation
-	ui.AlertDialog(w.discardFileOpen, w.tPeek("git.discard_file_title"), w.tPeek("git.discard_file_msg"),
-		ui.AlertButton{Label: w.tPeek("commit.cancel"), OnClick: func() { w.discardFileTarget.Set(nil) }},
-		ui.AlertButton{Label: w.tPeek("diff.discard"), Destructive: true, OnClick: func() {
-			if f := w.discardFileTarget.Peek(); f != nil {
-				w.discardFileTarget.Set(nil)
-				untracked := f.Status == diff.Untracked
-				w.runGitAction("Discarded "+f.Path, func() (string, error) {
-					return "", w.repo.DiscardFile(f.Path, untracked)
-				})
-			}
-		}},
-	)
+		// Discard File Confirmation
+		ui.AlertDialog(w.discardFileOpen, w.t("git.discard_file_title"), w.t("git.discard_file_msg"),
+			ui.AlertButton{Label: w.t("commit.cancel"), OnClick: func() { w.discardFileTarget.Set(nil) }},
+			ui.AlertButton{Label: w.t("diff.discard"), Destructive: true, OnClick: func() {
+				if f := w.discardFileTarget.Peek(); f != nil {
+					w.discardFileTarget.Set(nil)
+					untracked := f.Status == diff.Untracked
+					w.runGitAction(w.tf("git.notice_discarded", f.Path), func() (string, error) {
+						return "", w.repo.DiscardFile(f.Path, untracked)
+					})
+				}
+			}},
+		)
+	})
 }

@@ -87,7 +87,9 @@ func buildMenu() *mygo.Menu {
 			mygo.Separator(),
 			{Label: tr(s, "menu.find_in_diffs"), Accelerator: "CmdOrCtrl+F", Click: inWindow(func(w *window) { w.finding.Set(true) })},
 			{Label: tr(s, "menu.global_search"), Accelerator: "CmdOrCtrl+Shift+F", Click: inWindow(func(w *window) { w.globalSearchOpen.Set(true) })},
-			{Label: tr(s, "menu.filter_files"), Accelerator: "CmdOrCtrl+P", Click: inWindow(func(w *window) { w.sidebarShown.Set(true); w.tab.Set(0) })},
+			{Label: tr(s, "menu.filter_files"), Accelerator: "CmdOrCtrl+P", Click: inWindow(func(w *window) {
+				w.switchToFiles()
+			})},
 			mygo.Separator(),
 			{Label: tr(s, "menu.copy_comments"), Accelerator: "CmdOrCtrl+Shift+M", Click: inWindow(func(w *window) { w.copyComments() })},
 		}},
@@ -97,7 +99,7 @@ func buildMenu() *mygo.Menu {
 			{Label: tr(s, "menu.files"), Accelerator: "CmdOrCtrl+1", Click: inWindow(func(w *window) { w.switchToFiles() })},
 			{Label: tr(s, "menu.git_workflow"), Accelerator: "CmdOrCtrl+2", Click: inWindow(func(w *window) { w.switchToGit() })},
 			{Label: tr(s, "menu.pull_requests"), Accelerator: "CmdOrCtrl+3", Click: inWindow(func(w *window) { w.switchToPulls() })},
-			{Label: tr(s, "menu.history"), Accelerator: "CmdOrCtrl+4", Click: inWindow(func(w *window) { w.switchToHistory() })},
+			{Label: tr(s, "menu.ai_studio"), Accelerator: "CmdOrCtrl+4", Click: inWindow(func(w *window) { w.switchToAI() })},
 			mygo.Separator(),
 			{Label: tr(s, "menu.review_ai"), Accelerator: "CmdOrCtrl+Shift+I", Click: inWindow(func(w *window) { w.reviewWithAI() })},
 			{Label: tr(s, "menu.ai_walkthrough"), Accelerator: "CmdOrCtrl+Shift+W", Click: inWindow(func(w *window) { w.toggleWalkthrough() })},
@@ -108,7 +110,7 @@ func buildMenu() *mygo.Menu {
 			}},
 			{Label: tr(s, "wt.agent"), Submenu: agentMenuItems(s)},
 			mygo.Separator(),
-			{Label: "Diff", Submenu: []*mygo.MenuItem{
+			{Label: tr(s, "menu.diff"), Submenu: []*mygo.MenuItem{
 				{ID: "split", Label: tr(s, "diff.split"), Type: mygo.MenuItemRadio, Checked: s.DiffStyle == "split", Click: func(*mygo.MenuItem, *mygo.Window) {
 					cfg.Update(func(s *Settings) { s.DiffStyle = "split" })
 				}},
@@ -221,7 +223,7 @@ func applyTheme(s Settings) {
 // openFolder asks for a repository and opens it.
 func openFolder() {
 	go func() {
-		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Title: "Open a Git Repository", Directory: true})
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Title: tr(cfg.Get(), "menu.open_repo_title"), Directory: true})
 		if err != nil || len(paths) == 0 {
 			return
 		}
@@ -245,7 +247,7 @@ func recentMenuItems() []*mygo.MenuItem {
 	if len(items) > 0 {
 		items = append(items, mygo.Separator())
 	}
-	return append(items, &mygo.MenuItem{Label: "Clear Menu", Disabled: len(items) == 0, Click: func(*mygo.MenuItem, *mygo.Window) {
+	return append(items, &mygo.MenuItem{Label: tr(cfg.Get(), "menu.clear_menu"), Disabled: len(items) == 0, Click: func(*mygo.MenuItem, *mygo.Window) {
 		state.clearRecent()
 		mygo.App.SetMenu(buildMenu())
 	}})
@@ -279,7 +281,7 @@ func agentMenuItems(s Settings) []*mygo.MenuItem {
 		}
 	}
 	items := []*mygo.MenuItem{
-		{ID: "agent-", Label: "Automatic", Type: mygo.MenuItemRadio, Checked: s.AIAgent == "", Click: choose("")},
+		{ID: "agent-", Label: tr(s, "menu.automatic"), Type: mygo.MenuItemRadio, Checked: s.AIAgent == "", Click: choose("")},
 		mygo.Separator(),
 	}
 	for _, a := range agent.All {

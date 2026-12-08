@@ -17,9 +17,12 @@ import (
 
 func (w *window) showPulls() {
 	w.commitOpen.Set(false)
-	w.walkthroughMode.Set(false)
 	w.tab.Set(2)
+	w.lastNonAITab = 2
 	w.sidebarShown.Set(true)
+	if (w.lastPullSource.kind == sourcePull || w.lastPullSource.kind == sourceMergeRequest) && w.source != w.lastPullSource {
+		w.setSource(w.lastPullSource)
+	}
 	if !w.pullsLoaded && !w.pullsLoading {
 		w.loadPulls()
 	}
@@ -109,7 +112,7 @@ func (w *window) pullsTab(pal *palette) {
 					items = append(items, p)
 				}
 			}
-			sel := ui.NewSignal(0)
+			sel := w.pullSelSig
 			ui.List(items, func(p github.Summary) int { return p.Number }, func(p github.Summary, lr ui.ListRow) {
 				barCol := pal.addBar
 				if p.Draft {
@@ -124,7 +127,6 @@ func (w *window) pullsTab(pal *palette) {
 					}),
 					s.Hover(s.Background(pal.hover))).OnClick(func() {
 					w.commitOpen.Set(false)
-					w.walkthroughMode.Set(false)
 					w.setSource(pullSource(w.gh.repo, p.Number))
 				}).Children(func() {
 					roostAccentBar(barCol)
@@ -141,7 +143,7 @@ func (w *window) pullsTab(pal *palette) {
 							ui.Textf("#%d", p.Number).Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(pal.ref))
 							ui.Text(p.Author.Login).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.MinWidth(0), s.Shrink(1), s.SingleLine(true))
 							if !p.UpdatedAt.IsZero() {
-								ui.Text(relativeTime(p.UpdatedAt, timeNow())).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
+								ui.Text(func() string { return w.formatRelativeTime(p.UpdatedAt) }).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
 							}
 							switch p.ReviewDecision {
 							case "approved":
@@ -168,7 +170,7 @@ func (w *window) pullsTab(pal *palette) {
 					items = append(items, m)
 				}
 			}
-			sel := ui.NewSignal(0)
+			sel := w.mrSelSig
 			ui.List(items, func(m gitlab.Summary) int { return m.IID }, func(m gitlab.Summary, lr ui.ListRow) {
 				ui.Row().Style(s.Padding(7, 10, 7, 8), s.Gap(8), s.Radius(9), s.Align(s.Stretch),
 					s.Background(func() s.Color {
@@ -179,7 +181,6 @@ func (w *window) pullsTab(pal *palette) {
 					}),
 					s.Hover(s.Background(pal.hover))).OnClick(func() {
 					w.commitOpen.Set(false)
-					w.walkthroughMode.Set(false)
 					w.setSource(mrSource(w.gl.repo, m.IID))
 				}).Children(func() {
 					roostAccentBar(pal.addBar)
@@ -226,8 +227,14 @@ func (w *window) pullHeaderCard() {
 			iconButton(iconCopy, "Copy PR link").OnClick(func() {
 				if c := ui.Current(); c != nil {
 					c.WriteClipboard(m.HTMLURL)
-					c.Toast(fmt.Sprintf("Copied link for #%d", m.Number))
+					c.Toast(w.tf("pr.copied_link", m.Number))
 				}
+			})
+			ui.Button(w.t("git.ai_review")).OnClick(func() {
+				w.openAIForSource(pullSource(p.repo, p.number), aiModeReview, true)
+			})
+			ui.Button(w.t("git.ai_walkthrough")).OnClick(func() {
+				w.openAIForSource(pullSource(p.repo, p.number), aiModeWalkthrough, true)
 			})
 			ui.Button(w.t("pr.submit_review")).OnClick(w.openSubmit)
 			if m.State == "open" && !m.Merged {
@@ -401,9 +408,9 @@ func (w *window) pullHeaderCard() {
 				ui.Column().Style(s.Gap(6), s.PaddingTop(4)).Children(func() {
 					ui.Button(func() string {
 						if showOutdated.Get() {
-							return fmt.Sprintf("Hide %s", plural(len(outdated), "outdated thread"))
+							return w.tf("pr.hide_outdated", len(outdated))
 						}
-						return fmt.Sprintf("Show %s", plural(len(outdated), "outdated thread"))
+						return w.tf("pr.show_outdated", len(outdated))
 					}).OnClick(func() { showOutdated.Update(func(v bool) bool { return !v }) })
 					ui.Show(showOutdated, func() {
 						ui.Column().Style(s.Gap(6)).Children(func() {
@@ -444,9 +451,9 @@ func (w *window) mergePRDialog() {
 						err := ghClient().MergePull(context.Background(), p.repo, p.number, method, "")
 						w.postUI(func() {
 							if err != nil {
-								w.toast("Merge failed: " + err.Error())
+								w.toast(w.tf("pr.merge_failed", err.Error()))
 							} else {
-								w.toast(fmt.Sprintf("Merged #%d (%s)", p.number, method))
+								w.toast(w.tf("pr.merged", p.number, method))
 								w.refresh()
 							}
 						})
@@ -469,15 +476,21 @@ func (w *window) mrHeaderCard() {
 			ui.Text(m.meta.Status()).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.Padding(2, 7), s.Radius(6),
 				s.Background(pal.viewed.Alpha(0.14)), s.TextColor(pal.viewed))
 			ui.Text(m.meta.Title).Style(s.FontSize(15), s.FontWeight(s.Bold), s.Grow(1))
+			ui.Button(w.t("git.ai_review")).OnClick(func() {
+				w.openAIForSource(mrSource(m.repo, m.iid), aiModeReview, true)
+			})
+			ui.Button(w.t("git.ai_walkthrough")).OnClick(func() {
+				w.openAIForSource(mrSource(m.repo, m.iid), aiModeWalkthrough, true)
+			})
 			ui.PrimaryButton(w.t("pr.approve")).OnClick(func() {
 				go func() {
 					err := glClient(m.repo.Host).Approve(context.Background(), m.repo, m.iid)
 					w.postUI(func() {
 						if c := ui.Current(); c != nil {
 							if err != nil {
-								c.Toast("Approve failed: " + err.Error())
+								c.Toast(w.tf("pr.approve_failed", err.Error()))
 							} else {
-								c.Toast(fmt.Sprintf("Approved MR !%d", m.iid))
+								c.Toast(w.tf("pr.approved_mr", m.iid))
 							}
 						}
 					})
@@ -489,9 +502,9 @@ func (w *window) mrHeaderCard() {
 					w.postUI(func() {
 						if c := ui.Current(); c != nil {
 							if err != nil {
-								c.Toast("Unapprove failed: " + err.Error())
+								c.Toast(w.tf("pr.unapprove_failed", err.Error()))
 							} else {
-								c.Toast(fmt.Sprintf("Unapproved MR !%d", m.iid))
+								c.Toast(w.tf("pr.unapproved_mr", m.iid))
 							}
 						}
 					})
@@ -572,7 +585,7 @@ func (w *window) threadCard(f *fileState, th *github.Thread) {
 				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 					ui.Text(cm.Author.Login).Style(s.FontSize(11), s.FontWeight(s.Semibold))
 					if !cm.CreatedAt.IsZero() {
-						ui.Text(relativeTime(cm.CreatedAt, timeNow())).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
+						ui.Text(func() string { return w.formatRelativeTime(cm.CreatedAt) }).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
 					}
 					ui.Box().Style(s.Grow(1))
 					if canEdit {
@@ -588,7 +601,7 @@ func (w *window) threadCard(f *fileState, th *github.Thread) {
 								err := ghClient().DeleteComment(context.Background(), w.pr.repo, cm.ID)
 								w.postUI(func() {
 									if err != nil {
-										w.toast("Delete failed: " + err.Error())
+										w.toast(w.tf("pr.delete_failed", err.Error()))
 										return
 									}
 									if rev, err := ghClient().Reviews(context.Background(), w.pr.repo, w.pr.number); err == nil {

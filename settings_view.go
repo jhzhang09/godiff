@@ -438,7 +438,8 @@ func (w *window) settingsAITab(pal *palette, st Settings) {
 	modelSig := ui.NewSignal(st.AIModel)
 	ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 		ui.Text(w.t("settings.ai_model")).Style(s.FontSize(12), s.FontWeight(s.Medium))
-		ui.Row().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
+		ui.Row().Style(s.Gap(8), s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+			w.modelMenu()
 			ui.TextInput(modelSig).Placeholder("default").Style(s.Grow(1))
 			ui.Button(w.t("settings.apply")).OnClick(func() {
 				v := strings.TrimSpace(modelSig.Peek())

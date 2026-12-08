@@ -38,8 +38,7 @@ func (w *window) captureIfAsked() {
 			time.Sleep(1200 * time.Millisecond)
 			if setup == "ai" {
 				w.waitFor(10*time.Minute, func() bool {
-					st := w.analyses[w.source]
-					return st == nil || !st.running
+					return w.runningAIJobCount() == 0
 				})
 				time.Sleep(500 * time.Millisecond)
 			}
@@ -81,7 +80,7 @@ func (w *window) debugSetup(setup string) {
 	case "pulls":
 		w.showPulls()
 	case "ai":
-		w.runAnalysis()
+		w.reviewWithAI()
 	}
 }
 

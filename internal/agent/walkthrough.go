@@ -104,7 +104,7 @@ You create an interactive step-by-step code walkthrough for a reviewer so they c
 </role>
 
 <principles>
-- Order steps logically for understanding (Core/Model -> Logic/API -> UI/Wiring -> Tests), typically 3-8 steps grouped into 2-4 sections.
+- Order steps logically for understanding (Core/Model -> Logic/API -> UI/Wiring -> Tests), grouped into 2-4 sections. Scale step count to the change size (1-3 files: 2-3 steps; 4-12 files: 3-5 steps; 13+ files: 4-7 steps, max 8) — never pad trivial changes.
 - Keep "focus" to one crisp phrase (<= 10 words) and each step's "narrative" to 2-4 clear sentences referencing specific symbols (` + "`path/to/file.go:42`" + `).
 - Synthesize directly from the manifest and provided diffs; make at most 2-3 targeted file reads only when truly ambiguous, and never read every file sequentially.
 - Every file in the manifest should appear in at least one step's "files" list; highlights are sparing and point to the most important lines.

@@ -61,8 +61,8 @@ func (w *window) buildDiffState(f *fileState) *editor.DiffState {
 func (w *window) mountDiffState(f *fileState, layout editor.DiffLayout, st Settings, theme *editor.Theme) *editor.DiffState {
 	w.ensureFileBuffers(f)
 	editable := w.isFileEditable(f)
-	splitWorking := w.source.kind == sourceWorkingTree && st.SplitStagedUnstaged &&
-		(f.Section == diff.SectionStaged || f.Section == diff.SectionUnstaged)
+	workingHunks := w.source.kind == sourceWorkingTree && w.repo != nil &&
+		f.Status != diff.Untracked && f.Status != diff.Deleted && !f.Binary && !f.Directory
 	d := &editor.DiffState{
 		Old:             f.oldBuf,
 		New:             f.newBuf,
@@ -70,7 +70,7 @@ func (w *window) mountDiffState(f *fileState, layout editor.DiffLayout, st Setti
 		SplitPercent:    st.DiffSplitPercent,
 		ExpandUnchanged: st.ExpandUnchanged || f.expandedUnchanged,
 		Editable:        editable,
-		HunkActions:     editable || splitWorking,
+		HunkActions:     editable || workingHunks,
 		LineSelection:   true,
 		Wrap:            st.WordWrap,
 		FitContent:      true,
@@ -97,16 +97,14 @@ func (w *window) mountDiffState(f *fileState, layout editor.DiffLayout, st Setti
 			w.addComment(f.Path, sd, r.Start+1, r.End+1)
 		},
 	}
-	if splitWorking {
+	if workingHunks {
 		d.RenderHunkActions = func(bar ui.Element, a *editor.DiffHunkActions) {
 			bar.Style(s.Direction(s.Horizontal), s.Gap(4)).Children(func() {
-				if f.Section == diff.SectionUnstaged {
-					ui.Button(w.tPeek("diff.stage_hunk")).OnClick(func() { w.stageHunk(f, a.Hunk) })
-					if editable {
-						ui.Button(w.tPeek("diff.revert_hunk")).OnClick(a.Revert)
-					}
-				} else if f.Section == diff.SectionStaged {
+				if f.Section == diff.SectionStaged {
 					ui.Button(w.tPeek("diff.unstage_hunk")).OnClick(func() { w.unstageHunk(f, a.Hunk) })
+				} else {
+					ui.Button(w.tPeek("diff.stage_hunk")).OnClick(func() { w.stageHunk(f, a.Hunk) })
+					ui.Button(w.tPeek("diff.discard_hunk")).OnClick(func() { w.discardHunk(f, a.Hunk) })
 				}
 			})
 		}
@@ -304,8 +302,10 @@ func (w *window) diffSurface() {
 	c := ui.Current()
 	pal := paletteFor(c.Theme())
 
-	ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Background(pal.appBg)).Children(func() {
-		sv := ui.ScrollView().Ref(&w.reviewEl)
+	ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Background(pal.appBg)).Children(func() {
+		w.pinnedDiffAIBar(pal)
+		ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+			sv := ui.ScrollView().Ref(&w.reviewEl)
 		if w.reviewScroll != nil {
 			sv.TrackScroll(w.reviewScroll)
 		}
@@ -335,6 +335,9 @@ func (w *window) diffSurface() {
 				if src.kind == sourceCommit && cm != nil {
 					w.commitBanner(cm)
 				}
+				if src.kind == sourceCommits {
+					w.multiCommitBanner(pal, w.commitsSig.Get())
+				}
 				if src.kind == sourceBranch && src.ref != "" {
 					w.branchCompareBanner(pal, src.ref)
 				}
@@ -346,9 +349,6 @@ func (w *window) diffSurface() {
 				}
 				if src.kind == sourceMergeRequest && w.mr != nil && w.mr.meta != nil {
 					w.mrHeaderCard()
-				}
-				if w.showSummary() {
-					w.summaryCard()
 				}
 			})
 
@@ -363,6 +363,11 @@ func (w *window) diffSurface() {
 
 				if len(files) == 0 {
 					return
+				}
+
+				src := w.sourceSig.Get()
+				if src.kind == sourceCommit || src.kind == sourceCommits || src.kind == sourceBranch || src.kind == sourceStash {
+					w.changedFilesCard(pal, files)
 				}
 
 				if len(w.groups) > 0 {
@@ -422,6 +427,7 @@ func (w *window) diffSurface() {
 			})
 		})
 		w.reviewMinimap(pal)
+		})
 	})
 }
 
@@ -431,46 +437,94 @@ func (w *window) reviewMinimap(pal *palette) {
 	}, func() {
 		var mini ui.Element
 		mini = ui.Box().Style(
-			s.Width(16),
+			s.Width(18),
 			s.Height(s.Fill),
 			s.NoShrink(true),
+			s.Overflow(s.Clip),
 			s.Background(pal.headerBg),
 			s.BorderWidth(0, 0, 0, 1),
 			s.BorderColor(pal.cardBorder),
 		).Draw(func(p *ui.Painter, r ui.Rect) {
 			pp := paintPaletteFor(p.Theme())
 			files := w.filesSig.Peek()
-			if len(files) == 0 || r.H <= 4 {
+			if len(files) == 0 || r.H <= 8 {
 				return
 			}
-			totalWeight := 0
-			for _, f := range files {
-				totalWeight += max(4, f.Additions+f.Deletions)
+			type miniSeg struct {
+				f      *fileState
+				weight float32
 			}
-			y := r.Y + 2
-			availH := r.H - 4
-			for _, f := range files {
-				wt := max(4, f.Additions+f.Deletions)
-				segH := max(2, availH*float32(wt)/float32(totalWeight))
+			var segs []miniSeg
+			var totalWeight float32
+			for i, f := range files {
+				if !w.fileVisible(i) {
+					continue
+				}
+				wt := float32(2)
+				if f.collapsed == nil || !f.collapsed.Peek() {
+					wt = float32(max(6, f.Additions+f.Deletions))
+				}
+				segs = append(segs, miniSeg{f: f, weight: wt})
+				totalWeight += wt
+			}
+			if len(segs) == 0 || totalWeight <= 0 {
+				return
+			}
+
+			y := r.Y + 4
+			availH := r.H - 8
+			gap := float32(1)
+			if availH < float32(len(segs))*2 {
+				gap = 0
+			}
+			usableH := max(1, availH-gap*float32(max(0, len(segs)-1)))
+
+			for idx, sg := range segs {
+				segH := usableH * sg.weight / totalWeight
+				if segH < 1 {
+					segH = 1
+				}
+				f := sg.f
+				barX := r.X + 4
+				barW := max(2, r.W-8)
 				if f.Additions > 0 && f.Deletions > 0 {
-					addH := max(1, segH*float32(f.Additions)/float32(f.Additions+f.Deletions))
-					p.Fill(ui.Rect{X: r.X + 3, Y: y, W: r.W - 6, H: addH}, pp.addBar.Alpha(0.75), 1)
-					p.Fill(ui.Rect{X: r.X + 3, Y: y + addH, W: r.W - 6, H: max(1, segH-addH)}, pp.delBar.Alpha(0.75), 1)
+					addH := segH * float32(f.Additions) / float32(f.Additions+f.Deletions)
+					p.Fill(ui.Rect{X: barX, Y: y, W: barW, H: addH}, pp.addBar.Alpha(0.72), 1)
+					p.Fill(ui.Rect{X: barX, Y: y + addH, W: barW, H: max(0.5, segH-addH)}, pp.delBar.Alpha(0.72), 1)
 				} else if f.Additions > 0 {
-					p.Fill(ui.Rect{X: r.X + 3, Y: y, W: r.W - 6, H: segH}, pp.addBar.Alpha(0.75), 1)
+					p.Fill(ui.Rect{X: barX, Y: y, W: barW, H: segH}, pp.addBar.Alpha(0.72), 1)
 				} else if f.Deletions > 0 {
-					p.Fill(ui.Rect{X: r.X + 3, Y: y, W: r.W - 6, H: segH}, pp.delBar.Alpha(0.75), 1)
+					p.Fill(ui.Rect{X: barX, Y: y, W: barW, H: segH}, pp.delBar.Alpha(0.72), 1)
+				} else {
+					p.Fill(ui.Rect{X: barX, Y: y, W: barW, H: segH}, pp.muted.Alpha(0.28), 1)
 				}
-				if w.fileHasAINote(f.Path) {
-					p.Fill(ui.Rect{X: r.X + 1, Y: y, W: 2, H: max(3, segH)}, s.Hex("#3d87f5"), 1)
+
+				// Draw precise 3px marker ticks for AI notes within this file segment
+				totalLines := max(1, len(f.newLines))
+				for _, n := range w.notes {
+					if n.path != f.Path {
+						continue
+					}
+					ratio := float32(max(0, min(totalLines, n.line))) / float32(totalLines)
+					ny := y + ratio*max(0, segH-3)
+					col := s.Hex("#3d87f5")
+					if n.critical {
+						col = pp.delBar
+					}
+					p.Fill(ui.Rect{X: r.X + 2, Y: ny, W: r.W - 4, H: 3}, col, 1.5)
 				}
+
 				y += segH
+				if idx < len(segs)-1 {
+					y += gap
+				}
 			}
+
 			if w.reviewScroll != nil {
 				maxY := w.reviewScroll.MaxY()
 				curY := w.reviewScroll.Y()
 				if maxY > 0 {
-					thumbH := max(24, r.H*0.18)
+					thumbH := max(22, min(r.H*0.6, r.H*r.H/(r.H+maxY)))
 					thumbY := r.Y + (curY/maxY)*(r.H-thumbH)
 					p.Fill(ui.Rect{X: r.X + 1, Y: thumbY, W: r.W - 2, H: thumbH}, pp.muted.Alpha(0.28), 3)
 				}
@@ -478,10 +532,27 @@ func (w *window) reviewMinimap(pal *palette) {
 		}).OnPointer(func(ev ui.PointerEvent) {
 			if (ev.Kind == ui.PointerPress || (ev.Kind == ui.PointerMove && ev.Button == 0)) && w.reviewScroll != nil {
 				b := mini.Bounds()
-				if b.H > 0 {
-					ratio := max(float32(0), min(float32(1), ev.Y/b.H))
-					w.reviewScroll.ScrollTo(0, ratio*w.reviewScroll.MaxY())
+				maxY := w.reviewScroll.MaxY()
+				if b.H > 0 && maxY > 0 {
+					thumbH := max(22, min(b.H*0.6, b.H*b.H/(b.H+maxY)))
+					ratio := max(float32(0), min(float32(1), (ev.Y-thumbH/2)/max(1, b.H-thumbH)))
+					w.reviewScroll.ScrollTo(0, ratio*maxY)
 				}
+			}
+		})
+		ui.Effect(func() {
+			if w.reviewScroll != nil {
+				_ = w.reviewScroll.Y()
+				_ = w.reviewScroll.MaxY()
+			}
+			_ = w.filesSig.Get()
+			_ = w.viewedTick.Get()
+			_ = w.aiTick.Get()
+			_ = w.filter.Get()
+			_ = w.query.Get()
+			_ = w.finding.Get()
+			if mini.Valid() {
+				mini.Repaint()
 			}
 		})
 	}, nil)
@@ -533,20 +604,26 @@ func (w *window) commitBanner(cm *git.Commit) {
 			ui.Text(cm.Short).Style(s.Font(w.codeFont()), s.FontSize(12), s.Padding(2, 7), s.Radius(6),
 				s.Background(pal.pill), s.TextColor(pal.ref))
 		})
-		ui.Textf("%s · %s", cm.Author, relativeTime(cm.Time, timeNow())).
+		ui.Text(func() string { return fmt.Sprintf("%s · %s", cm.Author, w.formatRelativeTime(cm.Time)) }).
 			Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 		if cm.Body != "" {
 			markdown.View(cm.Body, w.markdownOptions())
 		}
 		if w.repo != nil {
 			ui.Row().Style(s.Gap(6), s.PaddingTop(4), s.Wrap(true)).Children(func() {
+				ui.Button(w.t("git.ai_review")).OnClick(func() {
+					w.reviewWithAI()
+				})
+				ui.Button(w.t("git.ai_walkthrough")).OnClick(func() {
+					w.openCommitsSource([]string{cm.Hash}, 2)
+				})
 				ui.Button(w.t("git.cherry_pick")).OnClick(func() {
-					w.runGitAction("Cherry-picked "+cm.Short, func() (string, error) {
+					w.runGitAction(w.tf("git.notice_cherry_picked", cm.Short), func() (string, error) {
 						return w.repo.CherryPick(cm.Hash)
 					})
 				})
 				ui.Button(w.t("git.revert")).OnClick(func() {
-					w.runGitAction("Reverted "+cm.Short, func() (string, error) {
+					w.runGitAction(w.tf("git.notice_reverted", cm.Short), func() (string, error) {
 						return w.repo.RevertCommit(cm.Hash)
 					})
 				})
@@ -569,7 +646,138 @@ func (w *window) commitBanner(cm *git.Commit) {
 				ui.Button(w.t("sidebar.copy_sha")).OnClick(func() {
 					if c := ui.Current(); c != nil {
 						c.WriteClipboard(cm.Hash)
-						c.Toast("Copied " + cm.Short)
+						c.Toast(w.tf("git.notice_copied", cm.Short))
+					}
+				})
+			})
+		}
+	})
+}
+
+func (w *window) multiCommitBanner(pal *palette, commits []git.Commit) {
+	ui.Column().Style(s.Padding(14, 16), s.Radius(cardRadius), s.Gap(8),
+		s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Icon(iconCommit).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.Accent), s.NoShrink(true))
+			ui.Text(w.tf("git.multi_commits_title", len(commits))).Style(s.FontSize(15), s.FontWeight(s.Bold), s.Grow(1))
+			ui.PrimaryButton(w.t("git.ai_review")).OnClick(func() {
+				w.reviewWithAI()
+			})
+			ui.Button(w.t("git.ai_walkthrough")).OnClick(func() {
+				hashes := make([]string, 0, len(commits))
+				for _, cm := range commits {
+					hashes = append(hashes, cm.Hash)
+				}
+				w.openCommitsSource(hashes, 2)
+			})
+		})
+		if len(commits) > 0 {
+			ui.Column().Style(s.Gap(3)).Children(func() {
+				maxShow := min(5, len(commits))
+				for _, cm := range commits[:maxShow] {
+					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+						ui.Text(cm.Short).Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(pal.ref), s.NoShrink(true))
+						ui.Text(cm.Subject).Style(s.FontSize(12), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+						ui.Text(cm.Author).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+					})
+				}
+				if len(commits) > maxShow {
+					ui.Text(fmt.Sprintf("+%d", len(commits)-maxShow)).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+				}
+			})
+		}
+	})
+}
+
+func fileStatusLetter(st diff.Status, pal *palette) (string, s.Color) {
+	switch st {
+	case diff.Added, diff.Untracked:
+		return string(st), pal.addText
+	case diff.Deleted:
+		return string(st), pal.delText
+	default:
+		return string(st), pal.ref
+	}
+}
+
+func (w *window) changedFilesCard(pal *palette, files []*fileState) {
+	totalAdd, totalDel := 0, 0
+	for _, f := range files {
+		totalAdd += f.Additions
+		totalDel += f.Deletions
+	}
+	open := w.gitChangedFilesOpen.Get()
+	ui.Column().Style(
+		s.Width(s.Fill),
+		s.Radius(cardRadius),
+		s.Background(pal.codeBg),
+		s.BorderWidth(1),
+		s.BorderColor(pal.cardBorder),
+	).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Padding(8, 12), s.Gap(8), s.Align(s.Center),
+			s.Background(pal.headerBg)).Children(func() {
+			ui.ButtonBase().Label(w.tf("diff.changed_files", len(files))).
+				Style(s.Grow(1), s.MinWidth(0), s.Padding(2, 4), s.Radius(6), s.Hover(s.Background(pal.hover))).
+				OnClick(func() { w.gitChangedFilesOpen.Update(func(v bool) bool { return !v }) }).
+				Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Justify(s.Start), s.Align(s.Center), s.Gap(6)).Children(func() {
+						chev := iconChevronRight
+						if open {
+							chev = iconChevronDown
+						}
+						ui.Icon(chev).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+						ui.Icon(iconTree).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.Accent), s.NoShrink(true))
+						ui.Text(w.tf("diff.changed_files", len(files))).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.SingleLine(true))
+						if totalAdd > 0 || totalDel > 0 {
+							ui.Row().Style(s.Gap(4), s.Padding(1, 6), s.Radius(5), s.Background(pal.pill)).Children(func() {
+								if totalAdd > 0 {
+									ui.Textf("+%d", totalAdd).Style(s.Font(w.codeFont()), s.FontSize(10), s.FontWeight(s.Bold), s.TextColor(pal.addText))
+								}
+								if totalDel > 0 {
+									ui.Textf("−%d", totalDel).Style(s.Font(w.codeFont()), s.FontSize(10), s.FontWeight(s.Bold), s.TextColor(pal.delText))
+								}
+							})
+						}
+					})
+				})
+			ui.Button(w.t("diff.collapse_all")).OnClick(func() { w.setAllCollapsed(true) })
+			ui.Button(w.t("diff.expand_all")).OnClick(func() { w.setAllCollapsed(false) })
+		})
+		if open {
+			ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(220)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Padding(4, 8, 8), s.Gap(1)).Children(func() {
+					for _, f := range files {
+						fileItem := f
+						dir, base := splitDirBase(fileItem.Path)
+						stCh, stCol := fileStatusLetter(fileItem.Status, pal)
+						ui.ButtonBase().Label(fileItem.Path).Style(
+							s.Width(s.Fill), s.Padding(4, 8), s.Radius(6),
+							s.Hover(s.Background(pal.hover)),
+						).OnClick(func() {
+							w.jumpToFileLine(fileItem.Path, 0)
+						}).Children(func() {
+							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+								ui.Text(stCh).Style(s.Font(w.codeFont()), s.FontSize(10), s.FontWeight(s.Bold),
+									s.Width(14), s.TextColor(stCol), s.NoShrink(true))
+								fileIcon(fileItem, 13)
+								if dir != "" {
+									ui.Text(dir).Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(s.Palette.TextMuted),
+										s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+								}
+								ui.Text(base).Style(s.Font(w.codeFont()), s.FontSize(11), s.FontWeight(s.Semibold),
+									s.SingleLine(true), s.NoShrink(true))
+								ui.Box().Style(s.Grow(1))
+								if fileItem.Additions > 0 {
+									ui.Textf("+%d", fileItem.Additions).Style(s.Font(w.codeFont()), s.FontSize(10), s.TextColor(pal.addText), s.NoShrink(true))
+								}
+								if fileItem.Deletions > 0 {
+									ui.Textf("−%d", fileItem.Deletions).Style(s.Font(w.codeFont()), s.FontSize(10), s.TextColor(pal.delText), s.NoShrink(true))
+								}
+								if w.isViewed(fileItem.File) {
+									ui.Icon(iconCheckCircle).Style(s.Width(12), s.Height(12), s.TextColor(pal.viewed), s.NoShrink(true))
+								}
+							})
+						})
 					}
 				})
 			})
@@ -772,10 +980,13 @@ func (w *window) fileHeader(idx int, f *fileState) {
 			})
 		}
 
-		// Viewed checkbox
-		viewedSig := ui.NewSignal(w.isViewed(f.File))
-		ui.Checkbox(viewedSig, w.t("diff.viewed")).OnChange(func() {
-			w.setViewed(f, viewedSig.Peek())
+		// Viewed checkbox (reactive to viewedTick)
+		ui.Dynamic(func() {
+			_ = w.viewedTick.Get()
+			viewedSig := ui.NewSignal(w.isViewed(f.File))
+			ui.Checkbox(viewedSig, w.t("diff.viewed")).OnChange(func() {
+				w.setViewed(f, viewedSig.Peek())
+			})
 		})
 
 		iconButton(iconSparkle, w.t("diff.ask_ai")).OnClick(func() {
@@ -792,7 +1003,7 @@ func (w *window) fileHeader(idx int, f *fileState) {
 				m.Item(w.t("diff.copy_path")).OnClick(func() {
 					if c := ui.Current(); c != nil {
 						c.WriteClipboard(f.Path)
-						c.Toast("Copied " + f.Path)
+						c.Toast(w.tf("git.notice_copied", f.Path))
 					}
 				})
 				if f.diffState != nil {
@@ -945,7 +1156,10 @@ func (w *window) openCurrent() {
 	go openEditor(w.settingsSnapshot().EditorCommand, w.repo.Root, abs, line)
 }
 
-func buildSingleHunkPatch(path, oldText, newText string, h editor.DiffHunk) string {
+func buildSingleHunkPatch(oldPath, newPath, oldText, newText string, h editor.DiffHunk) string {
+	if oldPath == "" {
+		oldPath = newPath
+	}
 	oldLines := splitLines(oldText)
 	newLines := splitLines(newText)
 	oStart := max(0, min(h.OldStart, len(oldLines)))
@@ -970,7 +1184,7 @@ func buildSingleHunkPatch(path, oldText, newText string, h editor.DiffHunk) stri
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "--- a/%s\n+++ b/%s\n@@ -%d,%d +%d,%d @@\n",
-		path, path, oldHdr, oldCount, newHdr, newCount)
+		oldPath, newPath, oldHdr, oldCount, newHdr, newCount)
 	for i := hOldStart; i < oStart; i++ {
 		b.WriteByte(' ')
 		b.WriteString(oldLines[i])
@@ -994,12 +1208,9 @@ func buildSingleHunkPatch(path, oldText, newText string, h editor.DiffHunk) stri
 	return b.String()
 }
 
-func (w *window) stageHunk(f *fileState, h editor.DiffHunk) {
-	if w.repo == nil || f == nil {
-		return
-	}
-	oldText := f.oldText
-	newText := f.newText
+func hunkTexts(f *fileState) (oldText, newText string) {
+	oldText = f.oldText
+	newText = f.newText
 	if f.diffState != nil {
 		if f.diffState.Old != nil {
 			oldText = f.diffState.Old.String()
@@ -1008,15 +1219,32 @@ func (w *window) stageHunk(f *fileState, h editor.DiffHunk) {
 			newText = f.diffState.New.String()
 		}
 	}
-	patch := buildSingleHunkPatch(f.Path, oldText, newText, h)
+	return oldText, newText
+}
+
+func (w *window) stageHunk(f *fileState, h editor.DiffHunk) {
+	if w.repo == nil || f == nil {
+		return
+	}
+	repo := w.repo
+	p := f.Path
+	oldText, newText := hunkTexts(f)
+	patch := buildSingleHunkPatch(f.OldPath, f.Path, oldText, newText, h)
 	go func() {
-		err := w.repo.StagePatch(patch)
+		err := repo.StagePatch(patch)
 		w.postUI(func() {
 			if err != nil {
-				w.toast("Stage hunk failed: " + err.Error())
+				w.toast(w.tf("diff.stage_hunk_failed", err.Error()))
 				return
 			}
-			w.toast("Staged hunk in " + f.Path)
+			if c := ui.Current(); c != nil {
+				c.ToastAction(w.tf("diff.staged_hunk", p), w.tPeek("diff.undo"), func() {
+					go func() {
+						_ = repo.UnstagePatch(patch)
+						w.postUI(func() { w.refresh() })
+					}()
+				})
+			}
 			w.refresh()
 		})
 	}()
@@ -1026,25 +1254,46 @@ func (w *window) unstageHunk(f *fileState, h editor.DiffHunk) {
 	if w.repo == nil || f == nil {
 		return
 	}
-	oldText := f.oldText
-	newText := f.newText
-	if f.diffState != nil {
-		if f.diffState.Old != nil {
-			oldText = f.diffState.Old.String()
-		}
-		if f.diffState.New != nil {
-			newText = f.diffState.New.String()
-		}
-	}
-	patch := buildSingleHunkPatch(f.Path, oldText, newText, h)
+	repo := w.repo
+	p := f.Path
+	oldText, newText := hunkTexts(f)
+	patch := buildSingleHunkPatch(f.OldPath, f.Path, oldText, newText, h)
 	go func() {
-		err := w.repo.UnstagePatch(patch)
+		err := repo.UnstagePatch(patch)
 		w.postUI(func() {
 			if err != nil {
-				w.toast("Unstage hunk failed: " + err.Error())
+				w.toast(w.tf("diff.unstage_hunk_failed", err.Error()))
 				return
 			}
-			w.toast("Unstaged hunk in " + f.Path)
+			if c := ui.Current(); c != nil {
+				c.ToastAction(w.tf("diff.unstaged_hunk", p), w.tPeek("diff.undo"), func() {
+					go func() {
+						_ = repo.StagePatch(patch)
+						w.postUI(func() { w.refresh() })
+					}()
+				})
+			}
+			w.refresh()
+		})
+	}()
+}
+
+func (w *window) discardHunk(f *fileState, h editor.DiffHunk) {
+	if w.repo == nil || f == nil {
+		return
+	}
+	repo := w.repo
+	p := f.Path
+	oldText, newText := hunkTexts(f)
+	patch := buildSingleHunkPatch(f.OldPath, f.Path, oldText, newText, h)
+	go func() {
+		err := repo.DiscardPatch(patch)
+		w.postUI(func() {
+			if err != nil {
+				w.toast(w.tf("diff.discard_hunk_failed", err.Error()))
+				return
+			}
+			w.toast(w.tf("diff.discarded_hunk", p))
 			w.refresh()
 		})
 	}()

@@ -62,9 +62,9 @@ func (w *window) palette() {
 			{ID: "open-plan", Title: w.t("palette.open_plan")},
 			{ID: "open-folder", Title: w.t("menu.open_folder"), Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyO}},
 			{ID: "tab-files", Title: w.t("menu.files"), Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.Key1}},
-			{ID: "tab-history", Title: w.t("menu.history"), Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.Key2}},
+			{ID: "tab-git", Title: w.t("menu.git_workflow"), Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.Key2}},
 			{ID: "tab-pulls", Title: w.t("menu.pull_requests"), Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.Key3}},
-			{ID: "tab-git", Title: w.t("menu.git_workflow"), Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.Key4}},
+			{ID: "tab-ai", Title: w.t("menu.ai_studio"), Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.Key4}},
 			{ID: "git-fetch", Title: "Git: " + w.t("toolbar.fetch"), Disabled: w.repo == nil},
 			{ID: "git-pull", Title: "Git: " + w.t("toolbar.pull"), Disabled: w.repo == nil},
 			{ID: "git-push", Title: "Git: " + w.t("toolbar.push"), Disabled: w.repo == nil},
@@ -138,12 +138,12 @@ func (w *window) palette() {
 			openFolder()
 		case "tab-files":
 			w.switchToFiles()
-		case "tab-history":
-			w.switchToHistory()
-		case "tab-pulls":
-			w.switchToPulls()
 		case "tab-git":
 			w.switchToGit()
+		case "tab-pulls":
+			w.switchToPulls()
+		case "tab-ai":
+			w.switchToAI()
 		case "git-fetch":
 			if w.repo == nil {
 				return
@@ -373,7 +373,7 @@ func (w *window) sourceDialog() {
 						return
 					}
 					w.dialogOpen.Set(false)
-					w.setSource(source{kind: sourceCommit, ref: hash})
+					w.openSourceInWorkspace(source{kind: sourceCommit, ref: hash})
 				case dialogBranch:
 					if w.repo == nil {
 						return
@@ -383,14 +383,14 @@ func (w *window) sourceDialog() {
 						return
 					}
 					w.dialogOpen.Set(false)
-					w.setSource(source{kind: sourceBranch, ref: q})
+					w.openSourceInWorkspace(source{kind: sourceBranch, ref: q})
 				case dialogRange:
 					if _, _, _, ok := git.ParseRange(q); !ok {
 						w.dialogErr.Set("Use a..b or a...b format, e.g. main..HEAD")
 						return
 					}
 					w.dialogOpen.Set(false)
-					w.setSource(source{kind: sourceRange, ref: q})
+					w.openSourceInWorkspace(source{kind: sourceRange, ref: q})
 				case dialogPull:
 					if w.repo == nil {
 						return
@@ -401,7 +401,7 @@ func (w *window) sourceDialog() {
 						return
 					}
 					w.dialogOpen.Set(false)
-					w.setSource(source{kind: sourcePull, ref: ref})
+					w.openSourceInWorkspace(source{kind: sourcePull, ref: ref})
 				case dialogMerge:
 					if w.repo == nil {
 						return
@@ -412,7 +412,7 @@ func (w *window) sourceDialog() {
 						return
 					}
 					w.dialogOpen.Set(false)
-					w.setSource(source{kind: sourceMergeRequest, ref: ref})
+					w.openSourceInWorkspace(source{kind: sourceMergeRequest, ref: ref})
 				case dialogPlan:
 					p := q
 					if !filepath.IsAbs(p) && w.repo != nil {

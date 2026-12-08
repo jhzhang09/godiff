@@ -167,7 +167,9 @@ func (w *window) globalSearchDialog() {
 									ui.ButtonBase().Label(item.text).Style(s.Width(s.Fill), s.Padding(4, 6), s.Radius(5),
 										s.Hover(s.Background(pal.hover))).OnClick(func() {
 										w.globalSearchOpen.Set(false)
-										w.walkthroughMode.Set(false)
+										if w.tab.Peek() == 3 {
+											w.tab.Set(w.workspaceTabForSource(w.source))
+										}
 										w.jumpToFileLine(grp.path, item.line)
 									}).Children(func() {
 										ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {

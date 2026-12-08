@@ -156,10 +156,12 @@ func TestWalkthroughUI(t *testing.T) {
 	defer func() { runWalkthroughAgent = prev }()
 
 	w, tt := newTestWindow(t, testRepo(t))
-	w.walkthroughMode.Set(true)
-	st := w.walkthroughFor(w.source)
-	st.result, _ = runWalkthroughAgent(context.Background(), agent.Agent{Name: "claude", Label: "Claude Code"}, agent.Request{}, nil)
-	w.walkthroughTick.Update(func(n int) int { return n + 1 })
+	rt := w.createAISession(w.source)
+	rt.session.Walkthrough, _ = runWalkthroughAgent(context.Background(), agent.Agent{Name: "claude", Label: "Claude Code"}, agent.Request{}, nil)
+	w.tab.Set(3)
+	w.aiViewMode.Set(aiModeWalkthrough)
+	w.aiSidebarTab.Set(1)
+	w.bumpAITick()
 	tt.Frame()
 
 	if !tt.HasText("REVIEW FOCUS") || !tt.HasText("Update greet()") || !tt.HasText("CRITICAL") || !tt.HasText("Add New()") {
@@ -180,10 +182,9 @@ func TestDiffViewNotBlankAfterViewSwitch(t *testing.T) {
 	w, tt := newTestWindow(t, testRepo(t))
 	tt.Frame()
 
-	// Switch Tree -> Walkthrough -> step 2 -> step 1
-	w.walkthroughMode.Set(true)
-	st := w.walkthroughFor(w.source)
-	st.result = &agent.Walkthrough{
+	// Switch Tree -> AI Walkthrough -> step 2 -> step 1
+	rt := w.createAISession(w.source)
+	rt.session.Walkthrough = &agent.Walkthrough{
 		Title: "Greeting Update",
 		Focus: "Update greeting",
 		Steps: []agent.WalkthroughStep{
@@ -191,7 +192,9 @@ func TestDiffViewNotBlankAfterViewSwitch(t *testing.T) {
 			{ID: "s2", Section: "Tests", Title: "Add New()", Narrative: "Adds helper.", Files: []string{"src/new.go"}},
 		},
 	}
-	w.walkthroughTick.Update(func(n int) int { return n + 1 })
+	w.tab.Set(3)
+	w.aiViewMode.Set(aiModeWalkthrough)
+	w.bumpAITick()
 	tt.Frame()
 	w.stepWalkthrough(1)
 	tt.Frame()
@@ -245,9 +248,8 @@ func TestRenderWalkthroughScreenshots(t *testing.T) {
 		})
 		// Exercise Tree -> Walkthrough transition to ensure no blank diff regression.
 		tt.Frame()
-		w.walkthroughMode.Set(true)
-		st := w.walkthroughFor(w.source)
-		st.result = &agent.Walkthrough{
+		rt := w.createAISession(w.source)
+		rt.session.Walkthrough = &agent.Walkthrough{
 			Title:    "Greeting & Architecture Update",
 			Focus:    "Scoped optimistic greeting & helper refactor",
 			Overview: "Refactors main greeting flow and adds helper package.",
@@ -258,9 +260,11 @@ func TestRenderWalkthroughScreenshots(t *testing.T) {
 				{ID: "s3", Section: "Tests", Title: "Cover greeting semantics", Narrative: "Adds unit tests for the new behavior.", Files: []string{"src/new.go"}},
 			},
 		}
-		st.reviewed["s1"] = true
-		st.step = 1
-		w.walkthroughTick.Update(func(n int) int { return n + 1 })
+		rt.session.Reviewed["s1"] = true
+		rt.session.ActiveStep = 1
+		w.tab.Set(3)
+		w.aiViewMode.Set(aiModeWalkthrough)
+		w.bumpAITick()
 		tt.Frame()
 
 		f, err := os.Create(filepath.Join(outDir, name))
@@ -338,7 +342,7 @@ func TestSingleHunkPatchStageUnstage(t *testing.T) {
 	// Stage via buildSingleHunkPatch on a two-hunk edit
 	newText := strings.Replace(orig, lines[1], lines[1]+"\n// hunk1", 1)
 	h := editor.DiffHunk{OldStart: 1, OldEnd: 2, NewStart: 1, NewEnd: 3}
-	patch := buildSingleHunkPatch("main.go", orig, newText, h)
+	patch := buildSingleHunkPatch("main.go", "main.go", orig, newText, h)
 	if !strings.Contains(patch, "--- a/main.go") || !strings.Contains(patch, "+// hunk1") {
 		t.Fatalf("unexpected patch:\n%s", patch)
 	}
@@ -406,14 +410,15 @@ func TestFullscreenMarkdownPreviewAndGroupControl(t *testing.T) {
 
 func TestWalkthroughRunningProgressAndTimer(t *testing.T) {
 	w, tt := newTestWindow(t, testRepo(t))
-	w.walkthroughMode.Set(true)
-	st := w.walkthroughFor(w.source)
-	st.running = true
-	st.agent = "Claude Code"
-	st.progress = "Connected (MiniMax-M3)…"
-	st.steps = []string{"Starting Claude Code…", "Connected (MiniMax-M3)…"}
-	st.started = time.Now().Add(-5 * time.Second)
-	w.walkthroughTick.Update(func(n int) int { return n + 1 })
+	rt := w.createAISession(w.source)
+	rt.tourJob.running = true
+	rt.tourJob.agent = "Claude Code"
+	rt.tourJob.progress = "Connected (MiniMax-M3)…"
+	rt.tourJob.steps = []string{"Starting Claude Code…", "Connected (MiniMax-M3)…"}
+	rt.tourJob.started = time.Now().Add(-5 * time.Second)
+	w.tab.Set(3)
+	w.aiViewMode.Set(aiModeWalkthrough)
+	w.bumpAITick()
 	tt.Frame()
 	if !tt.HasText("Connected (MiniMax-M3)…") {
 		t.Fatalf("expected live progress text in walkthrough: %q", tt.Texts())
@@ -450,8 +455,9 @@ func TestFileNotesForceLoadAndWorkingTreeButton(t *testing.T) {
 	f := w.files[0]
 
 	// AI FileNotes banner
-	st := w.analysisFor(w.source)
-	st.result = &agent.Analysis{
+	rt := w.createAISession(w.source)
+	rt.session.HeadHash = w.repo.HeadHash()
+	rt.session.Review = &agent.Analysis{
 		OverallSummary: "Summary",
 		Groups: []agent.Group{{
 			Key:       "g1",
@@ -461,7 +467,7 @@ func TestFileNotesForceLoadAndWorkingTreeButton(t *testing.T) {
 		}},
 	}
 	w.rebuildAINotes()
-	w.analysisTick.Update(func(n int) int { return n + 1 })
+	w.bumpAITick()
 	tt.Frame()
 	if !tt.HasText("Important invariant check") {
 		t.Fatalf("expected FileNote banner in UI: %q", tt.Texts())
@@ -505,18 +511,15 @@ func TestCleanWorktreeWalkthroughAndQuickActions(t *testing.T) {
 		tt.Frame()
 		time.Sleep(10 * time.Millisecond)
 	}
-	w.walkthroughMode.Set(true)
-	st := w.walkthroughFor(w.source)
-	st.result = &agent.Walkthrough{
-		Title: "Stale",
-		Steps: []agent.WalkthroughStep{{ID: "s1", Title: "Should be hidden", Files: []string{"main.go"}}},
-	}
-	w.walkthroughTick.Update(func(n int) int { return n + 1 })
+	w.switchToAI()
+	w.aiViewMode.Set(aiModeWalkthrough)
 	tt.Frame()
 
-	if tt.HasText("Should be hidden") {
-		t.Fatalf("stale walkthrough step shown on clean worktree: %q", tt.Texts())
+	if !tt.HasText("History Commits…") {
+		t.Fatalf("expected History Commits… scope button on clean worktree AI Studio: %q", tt.Texts())
 	}
+	w.switchToFiles()
+	tt.Frame()
 	if !tt.HasText("Review Latest Commit") {
 		t.Fatalf("expected Review Latest Commit quick action on clean worktree: %q", tt.Texts())
 	}
@@ -619,8 +622,11 @@ func TestGitWorkflowTabAndDialogs(t *testing.T) {
 	}
 	w.switchToGit()
 	tt.Frame()
+	if w.sourceSig.Peek().kind != sourceWorkingTree {
+		t.Fatalf("expected switchToGit not to hijack working tree source, got %v", w.sourceSig.Peek().kind)
+	}
 	texts := strings.Join(tt.Texts(), "\n")
-	for _, want := range []string{"All", "LOCAL", "TAGS", "STASHES", "Reflog"} {
+	for _, want := range []string{"All", "LOCAL", "TAGS", "STASHES", "Reflog", "Git History & Branches"} {
 		if !strings.Contains(texts, want) {
 			t.Fatalf("expected IDEA 3-column Git workspace to contain %q, got: %q", want, texts)
 		}
@@ -791,6 +797,59 @@ func TestBranchTreeGrouping(t *testing.T) {
 	}
 }
 
+func TestChangedFilesPanelInCommitView(t *testing.T) {
+	dir := testRepo(t)
+	w, tt := newTestWindow(t, dir)
+	w.loadHistory()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && len(w.historySig.Get()) == 0 {
+		tt.Frame()
+		time.Sleep(10 * time.Millisecond)
+	}
+	commits := w.historySig.Peek()
+	if len(commits) == 0 {
+		t.Fatalf("expected at least 1 commit")
+	}
+	w.switchToGit()
+	w.setSource(source{kind: sourceCommit, ref: commits[0].Hash})
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if !w.loadingSig.Peek() && len(w.filesSig.Peek()) > 0 && w.commitSig.Peek() != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	tt.Frame()
+	if !strings.Contains(strings.Join(tt.Texts(), "\n"), "Changed Files (") {
+		t.Fatalf("expected Changed Files panel in commit view, got: %q", tt.Texts())
+	}
+
+	st := w.settingsSig.Peek()
+	st.Language = "zh-CN"
+	w.settings = st
+	w.settingsSig.Set(st)
+	tt.Frame()
+	if !strings.Contains(strings.Join(tt.Texts(), "\n"), "变更文件 (") {
+		t.Fatalf("expected Chinese Changed Files panel, got: %q", tt.Texts())
+	}
+}
+
+func TestCheckoutDirtyConflictDetection(t *testing.T) {
+	if !isCheckoutDirtyConflict("error: Your local changes to the following files would be overwritten by checkout:") {
+		t.Fatalf("expected dirty conflict detection for overwritten by checkout")
+	}
+	if !isCheckoutDirtyConflict("Please commit your changes or stash them before you switch branches.") {
+		t.Fatalf("expected dirty conflict detection for commit or stash prompt")
+	}
+	if isCheckoutDirtyConflict("fatal: Unable to create '.git/index.lock': File exists.") {
+		t.Fatalf("did not expect index.lock error to be treated as dirty worktree conflict")
+	}
+	if isCheckoutDirtyConflict("error: pathspec 'missing' did not match any file(s) known to git") {
+		t.Fatalf("did not expect missing branch error to be treated as dirty worktree conflict")
+	}
+}
+
 func TestRenderAllViewsAudit(t *testing.T) {
 	if os.Getenv("GODIFF_RENDER_PREVIEW") == "" {
 		t.Skip("set GODIFF_RENDER_PREVIEW=1 to render audit screenshots")
@@ -869,7 +928,7 @@ func TestRenderAllViewsAudit(t *testing.T) {
 	deadline = time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		tt.Frame()
-		if !w.loadingSig.Peek() && w.commitSig.Peek() != nil {
+		if !w.loadingSig.Peek() && len(w.filesSig.Peek()) > 0 && w.commitSig.Peek() != nil {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -884,6 +943,24 @@ func TestRenderAllViewsAudit(t *testing.T) {
 	tt.Frame()
 	save("audit-git-filter-zh.png", w.view, 1280, 820)
 	w.setGitLogFilter("")
+	w.switchToAI()
+	w.aiSidebarTab.Set(0)
+	save("audit-walkthrough-zh.png", w.view, 1280, 820)
+	rt1 := w.createAISession(source{kind: sourceWorkingTree})
+	rt1.session.Review = &agent.Analysis{
+		Agent:          "claude",
+		OverallSummary: "工作区代码结构清晰，建议补充边界测试",
+		Groups:         []agent.Group{{Label: "Core", LineNotes: []agent.LineNote{{Path: "main.go", Line: 1, Text: "note"}}}},
+	}
+	w.saveAISession(rt1)
+	rt2 := w.createAISession(source{kind: sourceCommit, ref: repo.HeadHash()})
+	rt2.session.Walkthrough = &agent.Walkthrough{
+		Title: "新增 feat.go 核心逻辑导览",
+		Agent: "codex",
+		Steps: []agent.WalkthroughStep{{ID: "s1", Title: "概览"}},
+	}
+	w.saveAISession(rt2)
+	save("audit-ai-history-zh.png", w.view, 1280, 820)
 	w.switchToFiles()
 	w.commitOpen.Set(true)
 	w.reconcileCommitPaths()
@@ -907,7 +984,7 @@ func TestRenderAllViewsAudit(t *testing.T) {
 	deadline = time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		tt.Frame()
-		if !w.loadingSig.Peek() && w.commitSig.Peek() != nil {
+		if !w.loadingSig.Peek() && len(w.filesSig.Peek()) > 0 && w.commitSig.Peek() != nil {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -949,17 +1026,18 @@ func TestRenderAllViewsAudit(t *testing.T) {
 	save("audit-global-search.png", w.view, 1280, 820)
 	w.globalSearchOpen.Set(false)
 
-	// 7. Walkthrough Empty State (Chinese)
+	// 7. AI Studio Empty State (Chinese)
 	st.Language = "zh-CN"
 	w.settings = st
 	w.settingsSig.Set(st)
-	w.clearWalkthroughFor(w.source)
-	w.walkthroughMode.Set(true)
+	w.clearAllAISessions()
+	w.switchToAI()
+	w.aiViewMode.Set(aiModeWalkthrough)
 	save("audit-walkthrough-empty-zh.png", w.view, 1280, 820)
 
-	// 8. Walkthrough Active State (Chinese)
-	wtSt := w.walkthroughFor(w.source)
-	wtSt.result = &agent.Walkthrough{
+	// 8. AI Studio Walkthrough Active State (Chinese)
+	wtRt := w.createAISession(w.source)
+	wtRt.session.Walkthrough = &agent.Walkthrough{
 		Title: "优化问候逻辑与边界处理",
 		Focus: "更新 greet() 返回值并新增 src/new.go 辅助函数",
 		Steps: []agent.WalkthroughStep{
@@ -983,58 +1061,49 @@ func TestRenderAllViewsAudit(t *testing.T) {
 			},
 		},
 	}
-	wtSt.step = 0
-	w.walkthroughTick.Update(func(n int) int { return n + 1 })
+	wtRt.session.ActiveStep = 0
+	w.bumpAITick()
 	save("audit-walkthrough-active-zh.png", w.view, 1280, 820)
 }
 
-func TestWalkthroughRejectsLegacyAndStaleHeadCache(t *testing.T) {
+func TestStaleWorktreeSessionReadableInStudioButIsolatedFromLiveDiff(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	dir := testRepo(t)
-	w, _ := newTestWindow(t, dir)
-	p := walkthroughPath(w.repo.Root, w.source)
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		t.Fatal(err)
+	w, tt := newTestWindow(t, dir)
+
+	rt := w.createAISession(w.source)
+	rt.session.HeadHash = "0000000000000000000000000000000000000000"
+	rt.session.Review = &agent.Analysis{
+		Agent:          "claude",
+		OverallSummary: "Old head review summary",
+		Groups: []agent.Group{{
+			Label:     "Core",
+			LineNotes: []agent.LineNote{{Path: "main.go", Line: 1, Text: "Stale live note"}},
+		}},
+	}
+	rt.session.Walkthrough = &agent.Walkthrough{
+		Title: "Old Head Walkthrough",
+		Steps: []agent.WalkthroughStep{{ID: "s1", Title: "Historical Step", Files: []string{"main.go"}}},
+	}
+	w.saveAISession(rt)
+
+	// 1. Live Diff in Changes tab must NOT attach stale worktree AI notes.
+	w.switchToFiles()
+	w.rebuildAINotes()
+	tt.Frame()
+	if len(w.notes) != 0 {
+		t.Fatalf("expected stale worktree review not to pollute live diff notes, got %d", len(w.notes))
 	}
 
-	// 1. Legacy raw Walkthrough JSON without HeadHash/Fingerprints must be rejected on working tree.
-	legacy, _ := json.Marshal(agent.Walkthrough{
-		Title: "Old Legacy Walkthrough",
-		Steps: []agent.WalkthroughStep{{ID: "old", Title: "Stale step", Files: []string{"main.go"}}},
-	})
-	if err := os.WriteFile(p, legacy, 0o644); err != nil {
-		t.Fatal(err)
+	// 2. Selecting the historical session in AI Studio must stay in tab=3 and remain readable with stale notice.
+	w.selectAISession(rt.session.ID)
+	w.aiViewMode.Set(aiModeWalkthrough)
+	tt.Frame()
+	if w.tab.Peek() != 3 || !tt.HasText("Historical Step") {
+		t.Fatalf("expected historical session to remain readable in AI Studio, tab=%d texts=%q", w.tab.Peek(), tt.Texts())
 	}
-	st := w.walkthroughFor(w.source)
-	st.checked = false
-	st.result = nil
-	w.loadSavedWalkthrough(w.source)
-	if st.result != nil {
-		t.Fatalf("expected legacy walkthrough cache to be rejected, got %+v", st.result)
-	}
-
-	// 2. SavedWalkthrough with an old HeadHash must be rejected even if file paths match.
-	fps := map[string]string{}
-	for _, f := range w.files {
-		if !f.Directory {
-			fps[f.Path] = f.Fingerprint
-		}
-	}
-	stale, _ := json.Marshal(savedWalkthrough{
-		HeadHash:     "0000000000000000000000000000000000000000",
-		Fingerprints: fps,
-		Walkthrough: &agent.Walkthrough{
-			Title: "Old Commit Walkthrough",
-			Steps: []agent.WalkthroughStep{{ID: "old2", Title: "Stale head step", Files: []string{"main.go"}}},
-		},
-	})
-	if err := os.WriteFile(p, stale, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	st.checked = false
-	st.result = nil
-	w.loadSavedWalkthrough(w.source)
-	if st.result != nil {
-		t.Fatalf("expected stale HeadHash walkthrough to be rejected, got %+v", st.result)
+	if !tt.HasText("Repository HEAD moved since this snapshot. Showing saved history.") {
+		t.Fatalf("expected stale head notice in AI Studio, got: %q", tt.Texts())
 	}
 }
 
@@ -1042,8 +1111,8 @@ func TestNavigationAndShortcutsConsistency(t *testing.T) {
 	dir := testRepo(t)
 	w, tt := newTestWindow(t, dir)
 
-	// Starting from Walkthrough + Commit open, switching to any tab must reset both.
-	w.switchToWalkthrough()
+	// Starting from AI Studio + Commit open, switching to any tab must reset commitOpen cleanly.
+	w.switchToAI()
 	w.commitOpen.Set(true)
 	w.setSource(source{kind: sourceCommit, ref: "HEAD"})
 	deadline := time.Now().Add(2 * time.Second)
@@ -1052,39 +1121,39 @@ func TestNavigationAndShortcutsConsistency(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	w.switchToFiles()
-	if w.walkthroughMode.Peek() || w.commitOpen.Peek() || w.tab.Peek() != 0 || !w.sidebarShown.Peek() || w.source.kind != sourceWorkingTree {
-		t.Fatalf("switchToFiles did not reset modes cleanly: wt=%v commit=%v tab=%d sb=%v src=%v",
-			w.walkthroughMode.Peek(), w.commitOpen.Peek(), w.tab.Peek(), w.sidebarShown.Peek(), w.source.kind)
+	if w.tab.Peek() != 0 || w.commitOpen.Peek() || !w.sidebarShown.Peek() || w.source.kind != sourceWorkingTree {
+		t.Fatalf("switchToFiles did not reset modes cleanly: tab=%d commit=%v sb=%v src=%v",
+			w.tab.Peek(), w.commitOpen.Peek(), w.sidebarShown.Peek(), w.source.kind)
 	}
 
-	w.switchToWalkthrough()
+	w.switchToAI()
 	w.commitOpen.Set(true)
 	w.switchToHistory()
-	if w.walkthroughMode.Peek() || w.commitOpen.Peek() || w.tab.Peek() != 1 || w.gitSubTab.Peek() != 0 || !w.sidebarShown.Peek() {
+	if w.commitOpen.Peek() || w.tab.Peek() != 1 || w.gitSubTab.Peek() != 0 || !w.sidebarShown.Peek() {
 		t.Fatalf("switchToHistory did not open Git -> Commits cleanly")
 	}
 
-	w.switchToWalkthrough()
+	w.switchToAI()
 	w.commitOpen.Set(true)
 	w.switchToGitBranches()
-	if w.walkthroughMode.Peek() || w.commitOpen.Peek() || w.tab.Peek() != 1 || w.gitSubTab.Peek() != 1 || !w.sidebarShown.Peek() {
+	if w.commitOpen.Peek() || w.tab.Peek() != 1 || w.gitSubTab.Peek() != 1 || !w.sidebarShown.Peek() {
 		t.Fatalf("switchToGitBranches did not open Git -> Branches cleanly")
 	}
 
-	w.switchToWalkthrough()
+	w.switchToAI()
 	w.commitOpen.Set(true)
 	w.switchToPulls()
-	if w.walkthroughMode.Peek() || w.commitOpen.Peek() || w.tab.Peek() != 2 || !w.sidebarShown.Peek() {
+	if w.commitOpen.Peek() || w.tab.Peek() != 2 || !w.sidebarShown.Peek() {
 		t.Fatalf("switchToPulls did not reset modes cleanly")
 	}
 
 	w.toggleWalkthrough()
-	if !w.walkthroughMode.Peek() || w.tab.Peek() != 2 {
-		t.Fatalf("toggleWalkthrough should enable walkthrough without mutating active workspace tab")
+	if w.tab.Peek() != 3 || w.aiViewMode.Peek() != aiModeWalkthrough {
+		t.Fatalf("toggleWalkthrough should open AI Studio in Walkthrough mode, got tab=%d mode=%d", w.tab.Peek(), w.aiViewMode.Peek())
 	}
 	w.toggleWalkthrough()
-	if w.walkthroughMode.Peek() {
-		t.Fatalf("second toggleWalkthrough should disable walkthrough")
+	if w.tab.Peek() != 2 {
+		t.Fatalf("second toggleWalkthrough should return to lastNonAITab (2), got tab=%d", w.tab.Peek())
 	}
 
 	// '?' shortcut should open helpOpen cleanly (previously broken by duplicate registration), and Escape closes it.
@@ -1110,7 +1179,7 @@ func TestChineseI18nCoverage(t *testing.T) {
 	w.settingsSig.Set(st)
 	tt.Frame()
 
-	for _, want := range []string{"变更", "Git", "评审", "AI 导览", "提交…", "已阅"} {
+	for _, want := range []string{"变更", "Git", "评审", "AI", "提交…", "已阅"} {
 		if !tt.HasText(want) {
 			t.Errorf("expected Chinese UI text %q in main view", want)
 		}
@@ -1154,5 +1223,386 @@ func TestChineseI18nCoverage(t *testing.T) {
 
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Errorf("untracked reads in Chinese UI test: %v", u)
+	}
+}
+
+func TestReviewsTabIsolation(t *testing.T) {
+	dir := testRepo(t)
+	w, tt := newTestWindow(t, dir)
+	w.switchToPulls()
+	tt.Frame()
+	texts := strings.Join(tt.Texts(), "\n")
+	if !strings.Contains(texts, "Pull & Merge Requests") {
+		t.Fatalf("expected isolated Reviews empty surface, got: %q", texts)
+	}
+	if strings.Contains(texts, "greet") {
+		t.Fatalf("Reviews tab must not leak working-tree diff content")
+	}
+}
+
+func TestMultiCommitSelectionAndAIWalkthroughScope(t *testing.T) {
+	dir := testRepo(t)
+	repo := mustOpenRepo(t, dir)
+	if err := os.WriteFile(filepath.Join(dir, "extra.txt"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.CommitChanges("Second commit", []string{"extra.txt"}); err != nil {
+		t.Fatal(err)
+	}
+
+	w, tt := newTestWindow(t, dir)
+	w.loadHistory()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && len(w.historySig.Get()) < 2 {
+		tt.Frame()
+		time.Sleep(10 * time.Millisecond)
+	}
+	commits := w.historySig.Peek()
+	if len(commits) < 2 {
+		t.Fatalf("expected at least 2 commits, got %d", len(commits))
+	}
+
+	w.switchToGit()
+	w.gitCheckedCommits[commits[0].Hash] = true
+	w.gitCheckedCommits[commits[1].Hash] = true
+	w.gitCheckedTick.Update(func(n int) int { return n + 1 })
+	tt.Frame()
+	if !strings.Contains(strings.Join(tt.Texts(), "\n"), "2 selected") {
+		t.Fatalf("expected multi-commit selection bar '2 selected', got: %q", tt.Texts())
+	}
+
+	w.openCommitsSource([]string{commits[0].Hash, commits[1].Hash}, 0)
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if !w.loadingSig.Peek() && w.sourceSig.Peek().kind == sourceCommits && len(w.filesSig.Peek()) > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	tt.Frame()
+	texts := strings.Join(tt.Texts(), "\n")
+	if !strings.Contains(texts, "2 Commits") || !strings.Contains(texts, "Changed Files (") {
+		t.Fatalf("expected multiCommitBanner and changedFilesCard, got: %q", texts)
+	}
+
+	w.switchToAI()
+	tt.Frame()
+	aiTexts := strings.Join(tt.Texts(), "\n")
+	if !strings.Contains(aiTexts, "Sessions") || !strings.Contains(aiTexts, "Outline") || !strings.Contains(aiTexts, "Change…") {
+		t.Fatalf("expected AI Studio sidebar tabs and unified Change… scope control, got: %q", aiTexts)
+	}
+	w.aiSidebarTab.Set(1)
+	tt.Frame()
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked reads in AI Studio outline tab: %v", u)
+	}
+}
+
+func TestTabSwitchingPreservesGitAndWalkthroughSessions(t *testing.T) {
+	dir := testRepo(t)
+	w, tt := newTestWindow(t, dir)
+	w.loadHistory()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && len(w.historySig.Get()) == 0 {
+		tt.Frame()
+		time.Sleep(10 * time.Millisecond)
+	}
+	c0 := w.historySig.Peek()[0]
+
+	// 1. Select commit in Git -> switch to Changes -> switch back to Git -> must restore commit!
+	w.switchToGit()
+	w.setSource(source{kind: sourceCommit, ref: c0.Hash})
+	tt.Frame()
+	w.switchToFiles()
+	tt.Frame()
+	if w.sourceSig.Peek().kind != sourceWorkingTree {
+		t.Fatalf("expected Changes tab to show working tree, got %v", w.sourceSig.Peek())
+	}
+	w.switchToGit()
+	tt.Frame()
+	if w.sourceSig.Peek().kind != sourceCommit || w.sourceSig.Peek().ref != c0.Hash {
+		t.Fatalf("expected Git tab to restore commit %s, got %+v", c0.Hash, w.sourceSig.Peek())
+	}
+
+	// 2. Open AI Studio on commit -> switch to Changes -> switch back to AI Studio -> must restore active session commit!
+	w.openAIForSource(source{kind: sourceCommit, ref: c0.Hash}, aiModeWalkthrough, false)
+	tt.Frame()
+	w.switchToFiles()
+	tt.Frame()
+	w.switchToAI()
+	tt.Frame()
+	if w.sourceSig.Peek().kind != sourceCommit || w.sourceSig.Peek().ref != c0.Hash {
+		t.Fatalf("expected AI Studio to restore commit %s, got %+v", c0.Hash, w.sourceSig.Peek())
+	}
+}
+
+func TestAIHistorySaveListRestoreAndDelete(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	dir := testRepo(t)
+	repo := mustOpenRepo(t, dir)
+	if err := os.WriteFile(filepath.Join(dir, "h.txt"), []byte("hist\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c2, err := repo.CommitChanges("Hist commit", []string{"h.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w, tt := newTestWindow(t, dir)
+	w.loadHistory()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && len(w.historySig.Get()) < 2 {
+		tt.Frame()
+		time.Sleep(10 * time.Millisecond)
+	}
+	c1 := w.historySig.Peek()[1].Hash
+
+	revSrc := source{kind: sourceCommit, ref: c1}
+	rt1 := w.createAISession(revSrc)
+	rt1.session.Review = &agent.Analysis{
+		Agent:          "claude",
+		OverallSummary: "Review summary for c1",
+		Groups: []agent.Group{{
+			Label:     "Core",
+			LineNotes: []agent.LineNote{{Path: "main.go", Line: 1, Text: "note"}},
+		}},
+	}
+	w.saveAISession(rt1)
+
+	wtHashes := []string{c1, c2}
+	slices.Sort(wtHashes)
+	wtSrc := source{kind: sourceCommits, ref: strings.Join(wtHashes, ",")}
+	rt2 := w.createAISession(wtSrc)
+	rt2.session.Walkthrough = &agent.Walkthrough{
+		Title: "Two Commit Tour",
+		Agent: "codex",
+		Steps: []agent.WalkthroughStep{{ID: "s1", Title: "Step 1"}},
+	}
+	w.saveAISession(rt2)
+
+	// Also verify multiple sessions for the same scope do not overwrite each other.
+	rt3 := w.createAISession(revSrc)
+	rt3.session.Review = &agent.Analysis{Agent: "codex", OverallSummary: "Second review for c1"}
+	w.saveAISession(rt3)
+
+	items := w.listAISessions()
+	if len(items) != 3 {
+		t.Fatalf("expected 3 AI sessions, got %d", len(items))
+	}
+
+	w.switchToAI()
+	tt.Frame()
+	if !strings.Contains(strings.Join(tt.Texts(), "\n"), "Two Commit Tour") {
+		t.Fatalf("expected AI Studio sidebar to list 'Two Commit Tour', got: %q", tt.Texts())
+	}
+
+	w.selectAISession(rt1.session.ID)
+	tt.Frame()
+	if w.tab.Peek() != 3 || w.aiViewMode.Peek() != aiModeReview || w.sourceSig.Peek() != revSrc {
+		t.Fatalf("expected review session select to stay in tab=3, mode=review, src=%+v; got tab=%d mode=%d src=%+v",
+			revSrc, w.tab.Peek(), w.aiViewMode.Peek(), w.sourceSig.Peek())
+	}
+
+	w.selectAISession(rt2.session.ID)
+	tt.Frame()
+	if w.tab.Peek() != 3 || w.aiViewMode.Peek() != aiModeWalkthrough || w.sourceSig.Peek() != wtSrc {
+		t.Fatalf("expected walkthrough session select to stay in tab=3, mode=walkthrough, src=%+v; got tab=%d mode=%d src=%+v",
+			wtSrc, w.tab.Peek(), w.aiViewMode.Peek(), w.sourceSig.Peek())
+	}
+
+	w.deleteAISession(rt1.session.ID)
+	if got := w.listAISessions(); len(got) != 2 {
+		t.Fatalf("expected 2 remaining sessions after delete, got %d", len(got))
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked reads in AI session test: %v", u)
+	}
+}
+
+func TestOpenSourceInWorkspaceAndLegacyImport(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	dir := testRepo(t)
+	repo := mustOpenRepo(t, dir)
+
+	// Seed legacy analyses & walkthroughs files before opening window.
+	legacyDir := filepath.Join(configDir(), "analyses")
+	_ = os.MkdirAll(legacyDir, 0o755)
+	src := source{kind: sourceCommit, ref: "HEAD"}
+	legacyAnalysis, _ := json.Marshal(savedAnalysis{
+		RepoRoot:   repo.Root,
+		SourceKind: sourceCommit,
+		SourceRef:  "HEAD",
+		ScopeLabel: "Commit HEAD",
+		Title:      "Legacy Imported Review",
+		SavedAt:    time.Now(),
+		Analysis:   &agent.Analysis{Agent: "claude", OverallSummary: "Legacy Imported Review"},
+	})
+	_ = os.WriteFile(filepath.Join(legacyDir, analysisKey(repo.Root, src)+".json"), legacyAnalysis, 0o644)
+
+	w, tt := newTestWindow(t, dir)
+	sessions := w.listAISessions()
+	if len(sessions) != 1 || sessions[0].session.Title != "Legacy Imported Review" {
+		t.Fatalf("expected 1 imported legacy session, got %+v", sessions)
+	}
+
+	// Opening a commit from PRs tab must switch to Git tab (tab=1).
+	w.switchToPulls()
+	w.openSourceInWorkspace(source{kind: sourceCommit, ref: "HEAD"})
+	tt.Frame()
+	if w.tab.Peek() != 1 || w.sourceSig.Peek().kind != sourceCommit {
+		t.Fatalf("expected openSourceInWorkspace to switch to tab=1, got tab=%d src=%+v", w.tab.Peek(), w.sourceSig.Peek())
+	}
+}
+
+func TestAIReviewFormattingCopyAndGroupHeader(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	dir := testRepo(t)
+	w, tt := newTestWindow(t, dir)
+
+	st := w.settingsSig.Peek()
+	st.Language = "zh-CN"
+	w.settings = st
+	w.settingsSig.Set(st)
+
+	longNote := "This is a very long review note that previously overflowed the right edge of the AI Review card when rendered with NoWrap(true), and it must now wrap cleanly across multiple lines with `inlineCode`."
+	rt := w.createAISession(w.source)
+	rt.session.HeadHash = w.repo.HeadHash()
+	rt.session.Review = &agent.Analysis{
+		Agent:          "codex",
+		Model:          "gpt-5",
+		OverallSummary: "Overall review summary.",
+		Groups: []agent.Group{{
+			Key:       "g1",
+			Label:     "AI 审查会话",
+			Summary:   "AI Studio 将审查和导览关联到具体的比较范围，支持保存、恢复和删除会话。",
+			Critical:  true,
+			FilePaths: []string{"main.go"},
+			LineNotes: []agent.LineNote{{
+				Path:     "main.go",
+				Side:     "additions",
+				Line:     5,
+				Text:     longNote,
+				Critical: true,
+			}},
+		}},
+	}
+	w.saveAISession(rt)
+
+	// Verify formatAnalysisForAI & formatSingleNoteForAI
+	md := formatAnalysisForAI(rt.session.Review, rt.session.ScopeLabel, "# Fix these")
+	if !strings.Contains(md, "# Fix these") || !strings.Contains(md, "[CRITICAL]") || !strings.Contains(md, "`main.go:5`") || !strings.Contains(md, "inlineCode") {
+		t.Fatalf("unexpected formatAnalysisForAI output:\n%s", md)
+	}
+	single := formatSingleNoteForAI(&aiNote{path: "main.go", side: sideOld, line: 5, text: "Check nil", critical: true})
+	if !strings.Contains(single, "[CRITICAL] `main.go:5` (deleted line): Check nil") {
+		t.Fatalf("unexpected formatSingleNoteForAI output: %q", single)
+	}
+
+	// Verify Chinese relative time formatting
+	if got := relativeTimeLang(time.Now().Add(-3*time.Minute), time.Now(), "zh-CN"); !strings.Contains(got, "分钟前") {
+		t.Fatalf("expected Chinese relative time, got %q", got)
+	}
+
+	// Render AI Review in AI Studio and verify Copy for AI button + group header viewed count + full note text
+	w.switchToAI()
+	w.aiViewMode.Set(aiModeReview)
+	w.regroup()
+	w.bumpAITick()
+	tt.Frame()
+
+	texts := strings.Join(tt.Texts(), "\n")
+	for _, want := range []string{"复制给 AI", "已阅 0/1", "AI 审查会话", "共 1 条会话", "清空全部", "刚刚"} {
+		if !strings.Contains(texts, want) {
+			t.Fatalf("expected %q in AI Review UI, got:\n%s", want, texts)
+		}
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked reads in AI Review UI: %v", u)
+	}
+
+	// Verify creating a second session on the same scope preserves the first (atomic save + no overwrite)
+	rt2 := w.createAISession(w.source)
+	rt2.session.Review = &agent.Analysis{Agent: "claude", OverallSummary: "Second review"}
+	w.saveAISession(rt2)
+	if got := len(w.listAISessions()); got != 2 {
+		t.Fatalf("expected 2 preserved sessions, got %d", got)
+	}
+}
+
+func TestPinnedDiffAIBarNoteNavigationAndFileStaleness(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	dir := testRepo(t)
+	w, tt := newTestWindow(t, dir)
+
+	// 1. Before any review, Changes tab must show quick AI Review & AI Walkthrough bar
+	tt.Frame()
+	texts := strings.Join(tt.Texts(), "\n")
+	if !strings.Contains(texts, "Review with AI") || !strings.Contains(texts, "Walkthrough") {
+		t.Fatalf("expected quick AI bar in Changes tab, got:\n%s", texts)
+	}
+
+	// 2. Add a session with 2 notes + stale fingerprint for main.go
+	rt := w.createAISession(w.source)
+	rt.session.HeadHash = w.repo.HeadHash()
+	rt.session.Fingerprints = map[string]string{"main.go": "stale-fp"}
+	rt.session.Review = &agent.Analysis{
+		Agent:          "codex",
+		OverallSummary: "Two notes summary",
+		Groups: []agent.Group{{
+			Key:       "g1",
+			Label:     "Core",
+			FilePaths: []string{"main.go", "src/new.go"},
+			LineNotes: []agent.LineNote{
+				{Path: "main.go", Side: "additions", Line: 5, Text: "First note"},
+				{Path: "src/new.go", Side: "additions", Line: 3, Text: "Second note", Critical: true},
+			},
+		}},
+	}
+	w.saveAISession(rt)
+	w.rebuildAINotes()
+	w.regroup()
+	for _, f := range w.files {
+		if f.diffState != nil {
+			w.populateAnnotations(f, f.diffState)
+			f.diffState.Refresh()
+		}
+	}
+	w.bumpAITick()
+	tt.Frame()
+
+	// Verify initial noteSelSig is -1 and first nextNote(1) lands on index 0 (First note)
+	if w.noteSelSig.Peek() != -1 {
+		t.Fatalf("expected initial noteSelSig=-1, got %d", w.noteSelSig.Peek())
+	}
+	w.nextNote(1)
+	tt.Frame()
+	if w.noteSelSig.Peek() != 0 {
+		t.Fatalf("expected first nextNote(1) to land on 0, got %d", w.noteSelSig.Peek())
+	}
+	w.nextNote(1)
+	tt.Frame()
+	if w.noteSelSig.Peek() != 1 {
+		t.Fatalf("expected second nextNote(1) to land on 1, got %d", w.noteSelSig.Peek())
+	}
+	w.nextNote(-1)
+	tt.Frame()
+	if w.noteSelSig.Peek() != 0 {
+		t.Fatalf("expected nextNote(-1) to return to 0, got %d", w.noteSelSig.Peek())
+	}
+
+	// Verify single-file staleness detection & pinned bar counter/stale pill
+	if !w.fileChangedSinceReview("main.go") {
+		t.Fatalf("expected main.go to be flagged as modified since review")
+	}
+	if !w.fileChangedSinceReview("src/new.go") {
+		t.Fatalf("expected unrecorded src/new.go to be flagged as modified since review")
+	}
+	barTexts := strings.Join(tt.Texts(), "\n")
+	if !strings.Contains(barTexts, "1/2") || !strings.Contains(barTexts, "modified since review") || !strings.Contains(barTexts, "File modified") {
+		t.Fatalf("expected note counter, modified-since-review pill, and File modified badge, got:\n%s", barTexts)
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked reads in pinned Diff AI bar / minimap: %v", u)
 	}
 }
