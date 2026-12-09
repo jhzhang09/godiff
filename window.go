@@ -107,18 +107,20 @@ type window struct {
 	settings Settings
 
 	// Reactive signals for MyGo 1.0 UI
-	sourceSig        *ui.Signal[source]
-	branchSig        *ui.Signal[string]
-	filesSig         *ui.Signal[[]*fileState]
-	loadingSig       *ui.Signal[bool]
-	loadStatusSig    *ui.Signal[string]
-	loadErrSig       *ui.Signal[error]
-	commitSig        *ui.Signal[*git.Commit]
-	baseSig          *ui.Signal[string]
-	rangeOldSig      *ui.Signal[string]
-	rangeNewSig      *ui.Signal[string]
-	dirtyWorktreeSig *ui.Signal[bool]
-	settingsSig      *ui.Signal[Settings]
+	sourceSig          *ui.Signal[source]
+	branchSig          *ui.Signal[string]
+	filesSig           *ui.Signal[[]*fileState]
+	loadingSig         *ui.Signal[bool]
+	loadStatusSig      *ui.Signal[string]
+	loadErrSig         *ui.Signal[error]
+	commitSig          *ui.Signal[*git.Commit]
+	baseSig            *ui.Signal[string]
+	rangeOldSig        *ui.Signal[string]
+	rangeNewSig        *ui.Signal[string]
+	dirtyWorktreeSig   *ui.Signal[bool]
+	changedFilesSig    *ui.Signal[[]string]
+	bannerDismissedSig *ui.Signal[bool]
+	settingsSig        *ui.Signal[Settings]
 
 	sidebarShown  *ui.Signal[bool]
 	sidebarWidth  *ui.Signal[float32]
@@ -332,6 +334,9 @@ type window struct {
 	watchMu         sync.Mutex
 	sig             string
 	headHash        string
+	baseline        map[string]string
+	watchFocused    atomic.Bool
+	watchOffs       []func()
 	gitLogFilterVal string
 	unwatchCfg      func()
 	watchStop       chan struct{}
@@ -379,22 +384,24 @@ func newWindow(repo *git.Repo, src source) *window {
 	cmdSt.Placeholder = "Type a command…"
 
 	w := &window{
-		repo:             repo,
-		launch:           src,
-		source:           src,
-		settings:         s,
-		sourceSig:        ui.NewSignal(src),
-		branchSig:        ui.NewSignal(""),
-		filesSig:         ui.NewSignalFunc([]*fileState(nil), nil),
-		loadingSig:       ui.NewSignal(false),
-		loadStatusSig:    ui.NewSignal(""),
-		loadErrSig:       ui.NewSignal[error](nil),
-		commitSig:        ui.NewSignal[*git.Commit](nil),
-		baseSig:          ui.NewSignal(""),
-		rangeOldSig:      ui.NewSignal(""),
-		rangeNewSig:      ui.NewSignal(""),
-		dirtyWorktreeSig: ui.NewSignal(false),
-		settingsSig:      ui.NewSignal(s),
+		repo:               repo,
+		launch:             src,
+		source:             src,
+		settings:           s,
+		sourceSig:          ui.NewSignal(src),
+		branchSig:          ui.NewSignal(""),
+		filesSig:           ui.NewSignalFunc([]*fileState(nil), nil),
+		loadingSig:         ui.NewSignal(false),
+		loadStatusSig:      ui.NewSignal(""),
+		loadErrSig:         ui.NewSignal[error](nil),
+		commitSig:          ui.NewSignal[*git.Commit](nil),
+		baseSig:            ui.NewSignal(""),
+		rangeOldSig:        ui.NewSignal(""),
+		rangeNewSig:        ui.NewSignal(""),
+		dirtyWorktreeSig:   ui.NewSignal(false),
+		changedFilesSig:    ui.NewSignalFunc([]string(nil), nil),
+		bannerDismissedSig: ui.NewSignal(false),
+		settingsSig:        ui.NewSignal(s),
 
 		sidebarShown:  ui.NewSignal(shown),
 		sidebarWidth:  ui.NewSignal(width),
@@ -821,6 +828,9 @@ func (w *window) open() {
 		if w.watchStop != nil {
 			close(w.watchStop)
 		}
+		for _, off := range w.watchOffs {
+			off()
+		}
 		if w.settings.CopyCommentsOnClose && w.pendingComments() > 0 {
 			w.copyComments()
 		}
@@ -965,6 +975,8 @@ func (w *window) applySource(src source) {
 	w.loading = true
 	w.loadingSig.Set(true)
 	w.dirtyWorktreeSig.Set(false)
+	w.bannerDismissedSig.Set(false)
+	w.changedFilesSig.Set(nil)
 	if w.win != nil {
 		w.win.SetTitle(w.title())
 	}
@@ -979,7 +991,7 @@ func (w *window) applySource(src source) {
 func (w *window) refresh() {
 	w.loading = true
 	w.loadingSig.Set(true)
-	w.dirtyWorktreeSig.Set(false)
+	w.clearWorktreeNotice()
 	w.startLoad()
 	if w.repo != nil {
 		go w.loadHistory()
@@ -987,11 +999,61 @@ func (w *window) refresh() {
 	}
 }
 
+// reloadChanges reloads after an external change, preserving the
+// fileStates (expansion, editor buffers) of files whose diff is
+// unchanged. Files with unsaved editor edits are kept as-is and stay
+// flagged as stale.
+func (w *window) reloadChanges() {
+	w.loading = true
+	w.loadingSig.Set(true)
+	w.clearWorktreeNotice()
+	w.startLoadIncremental()
+	if w.repo != nil {
+		go w.loadHistory()
+		w.refreshGitWorkflow()
+	}
+}
+
+// clearWorktreeNotice resets the external-change banner state.
+// Callers that update the baseline partially (saving one file) use
+// applySavedFingerprint instead, which keeps the notice when other
+// files are still pending.
+func (w *window) clearWorktreeNotice() {
+	w.dirtyWorktreeSig.Set(false)
+	w.bannerDismissedSig.Set(false)
+	w.changedFilesSig.Set(nil)
+}
+
+func (w *window) dismissWorktreeNotice() {
+	w.bannerDismissedSig.Set(true)
+}
+
+// joinChangedNames renders up to three paths for the banner summary.
+func joinChangedNames(names []string) string {
+	n := min(len(names), 3)
+	return strings.Join(names[:n], "、")
+}
+
+// changedSummaryText is the banner's second line: the pending paths,
+// truncated with a localized "+N more" suffix.
+func (w *window) changedSummaryText() string {
+	names := w.changedFilesSig.Get()
+	if len(names) == 0 {
+		return ""
+	}
+	text := w.tf("diff.worktree_changed_files", joinChangedNames(names))
+	if extra := len(names) - 3; extra > 0 {
+		text += " " + w.tf("diff.worktree_changed_more", extra)
+	}
+	return text
+}
+
 type loadParams struct {
-	generation int
-	src        source
-	viewed     map[string]string
-	oldPRHead  string
+	generation  int
+	src         source
+	viewed      map[string]string
+	oldPRHead   string
+	incremental bool
 }
 
 func (w *window) snapshotLoadParams() loadParams {
@@ -1009,6 +1071,12 @@ func (w *window) snapshotLoadParams() loadParams {
 
 func (w *window) startLoad() {
 	p := w.snapshotLoadParams()
+	go w.loadWith(p)
+}
+
+func (w *window) startLoadIncremental() {
+	p := w.snapshotLoadParams()
+	p.incremental = true
 	go w.loadWith(p)
 }
 
@@ -1061,9 +1129,6 @@ func (w *window) loadWith(p loadParams) {
 		} else {
 			diffFiles, err = w.repo.WorkingTree(opts)
 		}
-		if err == nil {
-			w.setSig(w.repo.StatusSignature())
-		}
 	case sourceCommit:
 		var c git.Commit
 		c, err = w.repo.CommitInfo(src.ref)
@@ -1109,9 +1174,19 @@ func (w *window) loadWith(p loadParams) {
 	}
 
 	var states []*fileState
+	var fp git.Fingerprint
+	hasFP := false
 	if err == nil {
 		w.setHeadHash(w.repo.HeadHash())
 		states = w.buildFileStatesWithViewed(diffFiles, src, oldRev, newRev, p.viewed, multiFileRevs)
+		// The watcher only tracks these sources; snapshot the baseline
+		// here (background) and publish it with the new states below,
+		// so the baseline never describes states the UI has not seen.
+		if src.kind == sourceWorkingTree || src.kind == sourceBranch {
+			if f, ferr := w.repo.StatusFingerprint(); ferr == nil {
+				fp, hasFP = f, true
+			}
+		}
 	}
 
 	w.postWork(func() {
@@ -1149,8 +1224,16 @@ func (w *window) loadWith(p loadParams) {
 			w.mrsMap[src] = mrStateV
 			w.pullTick.Update(func(n int) int { return n + 1 })
 		}
+		var reused map[*fileState]bool
+		var stalePaths []string
+		if p.incremental {
+			states, reused, stalePaths = w.mergeFileStates(states)
+		}
 		w.files = states
 		for _, fs := range w.files {
+			if reused[fs] {
+				continue
+			}
 			fs.diffState = w.buildDiffState(fs)
 			if fs.diffState != nil && fs.diffState.Editable && fs.newBuf != nil {
 				nb := fs.newBuf
@@ -1174,6 +1257,9 @@ func (w *window) loadWith(p loadParams) {
 				w.populateAnnotations(f, f.diffState)
 				f.diffState.Refresh()
 			}
+		}
+		if hasFP {
+			w.finishLoadFingerprint(fp, stalePaths)
 		}
 		if w.pendingAISessionID != "" {
 			id := w.pendingAISessionID
@@ -1531,10 +1617,128 @@ func (w *window) getSig() string {
 	return w.sig
 }
 
-func (w *window) setSig(v string) {
+// baselineRecords returns a copy of the records the UI currently
+// reflects, so the watcher can list what changed since.
+func (w *window) baselineRecords() map[string]string {
 	w.watchMu.Lock()
-	w.sig = v
+	defer w.watchMu.Unlock()
+	return maps.Clone(w.baseline)
+}
+
+func (w *window) setBaseline(sig string, records map[string]string) {
+	w.watchMu.Lock()
+	w.sig = sig
+	w.baseline = maps.Clone(records)
 	w.watchMu.Unlock()
+}
+
+// finishLoadFingerprint publishes the baseline captured during a
+// load. Stale paths (externally changed files kept because the user
+// has unsaved edits in them) keep their old record, so the watcher
+// reports them again and the banner stays up for them.
+func (w *window) finishLoadFingerprint(fp git.Fingerprint, stalePaths []string) {
+	if len(stalePaths) == 0 {
+		w.setBaseline(fp.Signature, fp.Records)
+		return
+	}
+	eff := maps.Clone(fp.Records)
+	if eff == nil {
+		eff = map[string]string{}
+	}
+	for _, p := range stalePaths {
+		if rec, ok := w.baselineRecords()[p]; ok {
+			eff[p] = rec
+		} else {
+			delete(eff, p)
+		}
+	}
+	w.setBaseline("", eff)
+	w.setChangedFiles(git.DiffFingerprints(eff, fp.Records))
+	w.dirtyWorktreeSig.Set(true)
+}
+
+// setChangedFiles records the pending paths for the banner. A changed
+// list un-dismisses the banner; the same list keeps it dismissed.
+func (w *window) setChangedFiles(changed []string) {
+	if !slices.Equal(changed, w.changedFilesSig.Peek()) {
+		w.changedFilesSig.Set(changed)
+		w.bannerDismissedSig.Set(false)
+	}
+}
+
+// noteExternalChange flags an external fingerprint as pending.
+// Runs on the watcher goroutine; signal updates go through postUI.
+func (w *window) noteExternalChange(fp git.Fingerprint) {
+	w.postUI(func() {
+		w.setChangedFiles(git.DiffFingerprints(w.baselineRecords(), fp.Records))
+		w.dirtyWorktreeSig.Set(true)
+	})
+}
+
+// applySavedFingerprint folds a just-saved file into the baseline
+// without swallowing other externally changed files. It returns the
+// paths still pending after the save. UI thread only.
+func (w *window) applySavedFingerprint(fp git.Fingerprint, path string) []string {
+	records := w.baselineRecords()
+	if records == nil {
+		records = map[string]string{}
+	}
+	if rec, ok := fp.Records[path]; ok {
+		records[path] = rec
+	} else {
+		delete(records, path)
+	}
+	pending := git.DiffFingerprints(records, fp.Records)
+	if len(pending) == 0 {
+		w.setBaseline(fp.Signature, fp.Records)
+	} else {
+		w.setBaseline("", records)
+	}
+	return pending
+}
+
+// mergeFileStates folds freshly loaded states into the current ones
+// for an external-change reload: files whose fingerprint is unchanged
+// keep their existing fileState (expansion, editor buffer, scroll
+// anchors in the editor), changed files keep their expansion state,
+// and changed files with unsaved edits are kept verbatim and reported
+// as stale. Returns the merged states, the reused set, and stale paths.
+func (w *window) mergeFileStates(fresh []*fileState) ([]*fileState, map[*fileState]bool, []string) {
+	oldByKey := make(map[string]*fileState, len(w.files))
+	for _, f := range w.files {
+		oldByKey[f.key()] = f
+	}
+	reused := map[*fileState]bool{}
+	var stale []string
+	out := make([]*fileState, 0, len(fresh))
+	for _, fs := range fresh {
+		old := oldByKey[fs.key()]
+		if old == nil {
+			out = append(out, fs)
+			continue
+		}
+		if fs.Fingerprint != "" && old.Fingerprint == fs.Fingerprint {
+			out = append(out, old)
+			reused[old] = true
+			continue
+		}
+		if old.dirty != nil && old.dirty.Peek() {
+			// Never clobber unsaved edits with an external reload.
+			out = append(out, old)
+			reused[old] = true
+			stale = append(stale, fs.Path)
+			continue
+		}
+		if old.collapsed != nil && fs.collapsed != nil {
+			fs.collapsed.Set(old.collapsed.Peek())
+		}
+		if old.previewMD != nil && fs.previewMD != nil {
+			fs.previewMD.Set(old.previewMD.Peek())
+		}
+		fs.expandedUnchanged = old.expandedUnchanged
+		out = append(out, fs)
+	}
+	return out, reused, stale
 }
 
 func (w *window) getHeadHash() string {
@@ -1664,8 +1868,15 @@ func (w *window) saveFile(f *fileState) {
 	}
 	f.newText = text
 	f.newLines = splitLines(text)
-	w.setSig(w.repo.StatusSignature())
-	w.dirtyWorktreeSig.Set(false)
+	if fp, err := w.repo.StatusFingerprint(); err == nil {
+		pending := w.applySavedFingerprint(fp, f.Path)
+		if len(pending) == 0 {
+			w.clearWorktreeNotice()
+		} else {
+			w.setChangedFiles(pending)
+			w.dirtyWorktreeSig.Set(true)
+		}
+	}
 	w.toast(w.tf("diff.saved_file", f.Path))
 }
 
@@ -1733,49 +1944,107 @@ func (w *window) unstageFile(f *fileState) {
 	}()
 }
 
+// watchInterval is how long the watcher waits between checks. It
+// polls eagerly only while the window is focused and no external
+// change is already waiting on the user; otherwise it backs off so
+// a background or minimized window costs almost nothing.
+func watchInterval(focused, bannerShown bool) time.Duration {
+	switch {
+	case !focused:
+		return 30 * time.Second
+	case bannerShown:
+		return 10 * time.Second
+	default:
+		return 2 * time.Second
+	}
+}
+
 func (w *window) startWatch() {
 	if w.repo == nil {
 		return
 	}
-	w.watchStop = make(chan struct{})
+	stop := make(chan struct{})
+	w.watchStop = stop
+	checkNow := make(chan struct{}, 1)
+	w.watchFocused.Store(true)
+	if w.win != nil {
+		offFocus := w.win.OnFocus(func() {
+			w.watchFocused.Store(true)
+			select {
+			case checkNow <- struct{}{}:
+			default:
+			}
+		})
+		offBlur := w.win.OnBlur(func() {
+			w.watchFocused.Store(false)
+		})
+		w.watchOffs = []func(){offFocus, offBlur}
+	}
 	go func() {
-		tick := time.NewTicker(2 * time.Second)
-		defer tick.Stop()
+		timer := time.NewTimer(watchInterval(true, false))
+		defer timer.Stop()
+		reset := func() {
+			d := watchInterval(w.watchFocused.Load(), w.dirtyWorktreeSig.Peek())
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(d)
+		}
 		for {
 			select {
-			case <-w.watchStop:
+			case <-stop:
 				return
-			case <-tick.C:
-				kind := w.sourceSig.Peek().kind
-				if kind != sourceWorkingTree && kind != sourceBranch {
-					continue
-				}
-				sig := w.repo.StatusSignature()
-				head := w.repo.HeadHash()
-				if head != "" && head != w.getHeadHash() {
-					w.setHeadHash(head)
-					go w.loadHistory()
-					b := w.repo.Branch()
-					w.postUI(func() {
-						w.branch = b
-						w.branchSig.Set(b)
-						w.bumpAITick()
-						if !w.hasDirtyFiles() {
-							w.refresh()
-						} else {
-							w.dirtyWorktreeSig.Set(true)
-						}
-					})
-					continue
-				}
-				if sig != "" && sig != w.getSig() {
-					w.postUI(func() {
-						w.dirtyWorktreeSig.Set(true)
-					})
-				}
+			case <-checkNow:
+				w.watchCheck()
+				reset()
+			case <-timer.C:
+				w.watchCheck()
+				reset()
 			}
 		}
 	}()
+}
+
+// watchCheck runs one watcher pass on the watcher goroutine: HEAD
+// moves reload (unless the user has unsaved edits), other external
+// changes only raise the banner. A fingerprint error is not a
+// change: the pass is skipped and the baseline is left alone.
+func (w *window) watchCheck() {
+	kind := w.sourceSig.Peek().kind
+	if kind != sourceWorkingTree && kind != sourceBranch {
+		return
+	}
+	// Before the first load publishes, both markers are empty; there
+	// is no baseline to compare against yet.
+	if w.getSig() == "" && w.getHeadHash() == "" {
+		return
+	}
+	fp, ferr := w.repo.StatusFingerprint()
+	head := w.repo.HeadHash()
+	if head != "" && head != w.getHeadHash() {
+		w.setHeadHash(head)
+		go w.loadHistory()
+		b := w.repo.Branch()
+		w.postUI(func() {
+			w.branch = b
+			w.branchSig.Set(b)
+			w.bumpAITick()
+			if !w.hasDirtyFiles() {
+				w.reloadChanges()
+			} else if ferr == nil {
+				w.noteExternalChange(fp)
+			} else {
+				w.dirtyWorktreeSig.Set(true)
+			}
+		})
+		return
+	}
+	if ferr == nil && fp.Signature != "" && fp.Signature != w.getSig() {
+		w.noteExternalChange(fp)
+	}
 }
 
 func (w *window) loadHistory() {

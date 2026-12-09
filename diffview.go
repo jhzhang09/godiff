@@ -322,11 +322,19 @@ func (w *window) diffSurface() {
 						}
 						ui.Column().Style(s.Width(s.Fill), s.Padding(12, 16, 36), s.Gap(12)).Children(func() {
 							// Worktree changed banner
-							ui.Show(w.dirtyWorktreeSig, func() {
+							ui.Show(func() bool {
+								return w.dirtyWorktreeSig.Get() && !w.bannerDismissedSig.Get()
+							}, func() {
 								ui.Row().Style(s.Padding(10, 14), s.Radius(radiusMd), s.Gap(10), s.Align(s.Center),
 									s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.ref.Alpha(0.35))).Children(func() {
-									ui.Text(func() string { return w.t("diff.worktree_changed") }).Style(s.FontSize(fontSubhead), s.Grow(1))
-									ui.PrimaryButton(func() string { return w.t("diff.reload") }).OnClick(w.refresh)
+									ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
+										ui.Text(func() string { return w.t("diff.worktree_changed") }).Style(s.FontSize(fontSubhead))
+										ui.Show(func() bool { return len(w.changedFilesSig.Get()) > 0 }, func() {
+											ui.Text(func() string { return w.changedSummaryText() }).Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted))
+										}, nil)
+									})
+									ui.PrimaryButton(func() string { return w.t("diff.reload") }).OnClick(w.reloadChanges)
+									ui.Button(w.t("shortcuts.close")).OnClick(w.dismissWorktreeNotice)
 								})
 							}, nil)
 

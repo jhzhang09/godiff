@@ -267,6 +267,11 @@ func (w *window) toolbar() {
 								s.Padding(1, 5), s.Radius(radiusSm),
 								s.Background(s.Palette.Accent.Alpha(0.14)), s.TextColor(s.Palette.Accent))
 					}, nil)
+					// Stale dot: external changes are pending reload.
+					// Shown regardless of the banner's dismissed state.
+					ui.Show(w.dirtyWorktreeSig, func() {
+						ui.Box().Style(s.Width(7), s.Height(7), s.Radius(radiusPill), s.Background(s.Palette.Accent))
+					}, nil)
 				})
 
 				modeTab(func() string { return w.t("tab.git") }, iconBranch, func() bool {

@@ -342,12 +342,53 @@ func (r *Repo) HeadHash() string {
 	return strings.TrimSpace(string(out))
 }
 
-// StatusSignature returns a string that changes when the working tree or index changes.
-func (r *Repo) StatusSignature() string {
+// Fingerprint is a snapshot of the working tree and index state used to
+// notice edits made outside the app. Signature changes whenever any
+// record changes; Records keeps one value per path (the porcelain
+// record plus the file's mode/size/mtime) so callers can tell which
+// paths changed.
+type Fingerprint struct {
+	Signature string
+	Records   map[string]string
+}
+
+// DiffFingerprints returns the sorted paths whose record differs
+// between two fingerprints: added, removed, or modified paths.
+func DiffFingerprints(old, new map[string]string) []string {
+	var changed []string
+	for path, rec := range new {
+		if o, ok := old[path]; !ok || o != rec {
+			changed = append(changed, path)
+		}
+	}
+	for path := range old {
+		if _, ok := new[path]; !ok {
+			changed = append(changed, path)
+		}
+	}
+	slices.Sort(changed)
+	return changed
+}
+
+// StatusSignature returns a string that changes when the working tree
+// or index changes. A failure is reported as an error, never as a
+// signature, so a transient git failure cannot look like an edit.
+func (r *Repo) StatusSignature() (string, error) {
+	fp, err := r.StatusFingerprint()
+	if err != nil {
+		return "", err
+	}
+	return fp.Signature, nil
+}
+
+// StatusFingerprint snapshots the working tree and index, cheaply, to
+// notice edits made outside the app.
+func (r *Repo) StatusFingerprint() (Fingerprint, error) {
 	out, err := r.Git("--no-optional-locks", "-c", "core.quotePath=false", "status", "--porcelain=v2", "--branch", "-z", "-uall")
 	if err != nil {
-		return "error:" + err.Error()
+		return Fingerprint{}, err
 	}
+	fp := Fingerprint{Records: map[string]string{}}
 	var b strings.Builder
 	b.Write(out)
 	// A file changed twice has the same status: its size and time tell.
@@ -369,13 +410,15 @@ func (r *Repo) StatusSignature() string {
 		if path == "" {
 			continue
 		}
+		meta := "missing"
 		if fi, err := os.Lstat(filepath.Join(r.Root, filepath.FromSlash(path))); err == nil {
-			fmt.Fprintf(&b, "|%s:%d:%d:%d", path, fi.Mode(), fi.Size(), fi.ModTime().UnixNano())
-		} else {
-			fmt.Fprintf(&b, "|%s:missing", path)
+			meta = fmt.Sprintf("%d:%d:%d", fi.Mode(), fi.Size(), fi.ModTime().UnixNano())
 		}
+		fmt.Fprintf(&b, "|%s:%s", path, meta)
+		fp.Records[path] += rec + "|" + meta + "\n"
 	}
-	return b.String()
+	fp.Signature = b.String()
+	return fp, nil
 }
 
 // nthField returns what follows the nth space of a record.

@@ -49,6 +49,54 @@ func newRepo(t *testing.T) (string, *Repo) {
 	return dir, r
 }
 
+func TestStatusFingerprint(t *testing.T) {
+	dir, r := newRepo(t)
+	write(t, dir, "a.txt", "one\n2\nthree\n")
+	before, err := r.StatusFingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Records["a.txt"] == "" {
+		t.Fatalf("no record for a.txt: %v", before.Records)
+	}
+	write(t, dir, "a.txt", "one\n22\nthree\n")
+	write(t, dir, "new.md", "hello\n")
+	after, err := r.StatusFingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := DiffFingerprints(before.Records, after.Records)
+	if len(got) != 2 || got[0] != "a.txt" || got[1] != "new.md" {
+		t.Errorf("changed = %v, want [a.txt new.md]", got)
+	}
+	if changed := DiffFingerprints(after.Records, after.Records); len(changed) != 0 {
+		t.Errorf("self-diff = %v, want none", changed)
+	}
+	// A removed path shows up too.
+	os.Remove(filepath.Join(dir, "a.txt"))
+	removed, err := r.StatusFingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed := DiffFingerprints(after.Records, removed.Records); len(changed) != 1 || changed[0] != "a.txt" {
+		t.Errorf("removal diff = %v, want [a.txt]", changed)
+	}
+}
+
+func TestStatusFingerprintError(t *testing.T) {
+	r := &Repo{Root: filepath.Join(t.TempDir(), "missing")}
+	fp, err := r.StatusFingerprint()
+	if err == nil {
+		t.Fatal("expected error outside a repository")
+	}
+	if fp.Signature != "" || fp.Records != nil {
+		t.Errorf("fp = %+v, want zero value on error", fp)
+	}
+	if sig, err := r.StatusSignature(); sig != "" || err == nil {
+		t.Errorf("StatusSignature = %q, %v; want \"\", error", sig, err)
+	}
+}
+
 func TestWorkingTreeAndCommit(t *testing.T) {
 	dir, r := newRepo(t)
 	write(t, dir, "a.txt", "one\n2\nthree\n")
@@ -84,9 +132,16 @@ func TestWorkingTreeAndCommit(t *testing.T) {
 		t.Errorf("order: %s, %s", files[0].Path, files[1].Path)
 	}
 
-	sig := r.StatusSignature()
+	sig, err := r.StatusSignature()
+	if err != nil {
+		t.Fatal(err)
+	}
 	write(t, dir, "a.txt", "one\n22\nthree\n")
-	if r.StatusSignature() == sig {
+	sig2, err := r.StatusSignature()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sig2 == sig {
 		t.Error("signature unchanged after an edit")
 	}
 
