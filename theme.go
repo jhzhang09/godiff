@@ -18,32 +18,32 @@ import (
 // palette is the colors of the review, in the light or the dark: those
 // of codiff and of the diff renderer it uses.
 type palette struct {
-	appBg      s.Color // behind the cards
-	code       s.Color // the code's own color
-	lineNumber s.Color
-	codeBg     s.Color // the background of the cards
-	addBg      s.Color
-	addGutter  s.Color
-	addWord    s.Color
-	addBar     s.Color
-	addText    s.Color // +N counts
-	delBg      s.Color
-	delGutter  s.Color
-	delWord    s.Color
-	delBar     s.Color
-	delText    s.Color
-	emptySide  s.Color // the side of a split row without a line
-	gapBg      s.Color // "N unmodified lines"
-	gapText    s.Color
-	cardBorder s.Color
-	headerBg   s.Color
-	pill       s.Color // the background of counts and badges
-	hover      s.Color // what is under the pointer
-	match      s.Color // a match of the find bar
-	matchNow   s.Color // the current match
-	selected   s.Color // lines chosen with j and k
-	viewed     s.Color
-	ref        s.Color // commit hashes and generated files
+	appBg           s.Color // behind the cards
+	code            s.Color // the code's own color
+	lineNumber      s.Color
+	codeBg          s.Color // the background of the cards
+	addBg           s.Color
+	addGutter       s.Color
+	addWord         s.Color
+	addBar          s.Color
+	addText         s.Color // +N counts
+	delBg           s.Color
+	delGutter       s.Color
+	delWord         s.Color
+	delBar          s.Color
+	delText         s.Color
+	emptySide       s.Color // the side of a split row without a line
+	gapBg           s.Color // "N unmodified lines"
+	gapText         s.Color
+	cardBorder      s.Color
+	headerBg        s.Color
+	pill            s.Color // the background of counts and badges
+	hover           s.Color // what is under the pointer
+	match           s.Color // a match of the find bar
+	matchNow        s.Color // the current match
+	selected        s.Color // lines chosen with j and k
+	viewed          s.Color
+	ref             s.Color // commit hashes and generated files
 	muted           s.Color
 	sidebarBg       s.Color // frosted-mist sidebar surface
 	rowSelected     s.Color // Roost .glide selection pill
@@ -67,9 +67,9 @@ type palette struct {
 
 var (
 	lightPalette = palette{
-		appBg:           s.Hex("#f6f6f3"),
+		appBg:           s.Hex("#e9ecf1"),
 		code:            s.Hex("#101217"),
-		lineNumber:      s.Hex("#a2a8b3"),
+		lineNumber:      s.Hex("#8b93a1"),
 		codeBg:          s.Hex("#ffffff"),
 		addBg:           s.Hex("#e7f6f1"),
 		addGutter:       s.Hex("#d4efe5"),
@@ -82,28 +82,28 @@ var (
 		delBar:          s.Hex("#ec4e3d"),
 		delText:         s.Hex("#c03428"),
 		emptySide:       s.Hex("#fbfbfa"),
-		gapBg:           s.Hex("#f3f4f6"),
-		gapText:         s.Hex("#69707d"),
-		cardBorder:      s.Hex("#e5e7ec"),
+		gapBg:           s.Hex("#eceef3"),
+		gapText:         s.Hex("#57606f"),
+		cardBorder:      s.Hex("#d3d9e2"),
 		headerBg:        s.Hex("#ffffff"),
-		pill:            s.RGBA(16, 18, 23, 0.05),
-		hover:           s.RGBA(16, 18, 23, 0.045),
+		pill:            s.RGBA(16, 18, 23, 0.07),
+		hover:           s.RGBA(16, 18, 23, 0.06),
 		match:           s.RGBA(255, 216, 74, 0.55),
 		matchNow:        s.RGBA(255, 176, 46, 0.92),
 		selected:        s.RGBA(47, 111, 235, 0.12),
 		viewed:          s.Hex("#15a285"),
 		ref:             s.Hex("#d98218"),
-		muted:           s.Hex("#69707d"),
-		sidebarBg:       s.RGBA(243, 245, 250, 0.90),
-		rowSelected:     s.Hex("#eef2f8"),
+		muted:           s.Hex("#57606f"),
+		sidebarBg:       s.RGBA(244, 246, 250, 0.94),
+		rowSelected:     s.Hex("#dfe7f3"),
 		surfaceElevated: s.Hex("#ffffff"),
-		lineSubtle:      s.Hex("#eef0f3"),
+		lineSubtle:      s.Hex("#dde2eb"),
 		violet:          s.Hex("#7357f1"),
 		inkPrimary:      s.Hex("#101217"),
-		shadowHair:      s.RGBA(14, 20, 48, 0.05),
-		shadowSoft:      s.RGBA(0, 0, 0, 0.06),
-		shadowThumb:     s.RGBA(0, 0, 0, 0.12),
-		shadowDialog:    s.RGBA(14, 20, 48, 0.24),
+		shadowHair:      s.RGBA(14, 20, 48, 0.08),
+		shadowSoft:      s.RGBA(0, 0, 0, 0.07),
+		shadowThumb:     s.RGBA(0, 0, 0, 0.14),
+		shadowDialog:    s.RGBA(14, 20, 48, 0.26),
 		blue:            s.Hex("#3d87f5"),
 		green:           s.Hex("#28a745"),
 		purple:          s.Hex("#a371f7"),
@@ -115,7 +115,7 @@ var (
 	darkPalette = palette{
 		appBg:           s.Hex("#16171b"),
 		code:            s.Hex("#dcdde3"),
-		lineNumber:      s.Hex("#6f717a"),
+		lineNumber:      s.Hex("#7d7f8a"),
 		codeBg:          s.Hex("#1e1f23"),
 		addBg:           s.Hex("#1b312c"),
 		addGutter:       s.Hex("#223e37"),
@@ -129,21 +129,21 @@ var (
 		delText:         s.Hex("#ff8578"),
 		emptySide:       s.Hex("#1a1b1f"),
 		gapBg:           s.Hex("#222328"),
-		gapText:         s.Hex("#9a9ca6"),
-		cardBorder:      s.Hex("#2e3038"),
+		gapText:         s.Hex("#acaeb8"),
+		cardBorder:      s.Hex("#3b3e48"),
 		headerBg:        s.Hex("#1e1f23"),
-		pill:            s.RGBA(255, 255, 255, 0.065),
+		pill:            s.RGBA(255, 255, 255, 0.08),
 		hover:           s.RGBA(255, 255, 255, 0.055),
 		match:           s.RGBA(255, 216, 74, 0.35),
 		matchNow:        s.RGBA(255, 176, 46, 0.80),
 		selected:        s.RGBA(88, 147, 255, 0.14),
 		viewed:          s.Hex("#3fd0a8"),
 		ref:             s.Hex("#f5b84a"),
-		muted:           s.Hex("#9a9ca6"),
-		sidebarBg:       s.RGBA(28, 29, 34, 0.92),
-		rowSelected:     s.Hex("#2e3950"),
+		muted:           s.Hex("#acaeb8"),
+		sidebarBg:       s.RGBA(30, 31, 38, 0.94),
+		rowSelected:     s.Hex("#34466a"),
 		surfaceElevated: s.Hex("#2a2b32"),
-		lineSubtle:      s.Hex("#292a30"),
+		lineSubtle:      s.Hex("#343742"),
 		violet:          s.Hex("#a08bff"),
 		inkPrimary:      s.Hex("#ececf0"),
 		shadowHair:      s.RGBA(14, 20, 48, 0.05),
@@ -200,17 +200,17 @@ func init() {
 
 func roostLightTheme() *ui.Theme {
 	t := ui.LightTheme()
-	t.Background = s.Hex("#f6f6f3")
+	t.Background = s.Hex("#e9ecf1")
 	t.Surface = s.Hex("#ffffff")
-	t.SurfaceHover = s.Hex("#f1f3f8")
-	t.SurfacePressed = s.Hex("#e7ebf2")
-	t.Border = s.Hex("#e3e6ec")
-	t.BorderStrong = s.Hex("#cdd2dc")
+	t.SurfaceHover = s.Hex("#edf0f5")
+	t.SurfacePressed = s.Hex("#e2e7f0")
+	t.Border = s.Hex("#ccd3df")
+	t.BorderStrong = s.Hex("#aeb8c8")
 	t.Text = s.Hex("#101217")
-	t.TextMuted = s.Hex("#69707d")
-	t.Accent = s.Hex("#2f6feb")
-	t.AccentHover = s.Hex("#245fd1")
-	t.AccentPressed = s.Hex("#1d4fb3")
+	t.TextMuted = s.Hex("#57606f")
+	t.Accent = s.Hex("#0d7a5f")
+	t.AccentHover = s.Hex("#0b6650")
+	t.AccentPressed = s.Hex("#09543f")
 	t.AccentText = s.Hex("#ffffff")
 	t.Danger = s.Hex("#dc3545")
 	t.Warning = s.Hex("#d98218")
@@ -228,14 +228,14 @@ func roostDarkTheme() *ui.Theme {
 	t.Surface = s.Hex("#23242a")
 	t.SurfaceHover = s.Hex("#2c2e36")
 	t.SurfacePressed = s.Hex("#353742")
-	t.Border = s.Hex("#34353d")
-	t.BorderStrong = s.Hex("#474954")
+	t.Border = s.Hex("#3b3e48")
+	t.BorderStrong = s.Hex("#4c505f")
 	t.Text = s.Hex("#ececf0")
-	t.TextMuted = s.Hex("#9a9ca6")
-	t.Accent = s.Hex("#5893ff")
-	t.AccentHover = s.Hex("#74a5ff")
-	t.AccentPressed = s.Hex("#3f7ef5")
-	t.AccentText = s.Hex("#ffffff")
+	t.TextMuted = s.Hex("#acaeb8")
+	t.Accent = s.Hex("#3ec79f")
+	t.AccentHover = s.Hex("#57d3ae")
+	t.AccentPressed = s.Hex("#2cb28c")
+	t.AccentText = s.Hex("#052e24")
 	t.Danger = s.Hex("#ff6f61")
 	t.Warning = s.Hex("#f5b84a")
 	t.Success = s.Hex("#3fd0a8")
@@ -309,30 +309,30 @@ func buildCuratedEditorThemes() map[string]*editor.Theme {
 func buildAdaptivePalette(l, d palette) palette {
 	ld := s.LightDark
 	p := palette{
-		appBg:      ld(l.appBg, d.appBg),
-		code:       ld(l.code, d.code),
-		lineNumber: ld(l.lineNumber, d.lineNumber),
-		codeBg:     ld(l.codeBg, d.codeBg),
-		addBg:      ld(l.addBg, d.addBg),
-		addGutter:  ld(l.addGutter, d.addGutter),
-		addWord:    ld(l.addWord, d.addWord),
-		addBar:     ld(l.addBar, d.addBar),
-		addText:    ld(l.addText, d.addText),
-		delBg:      ld(l.delBg, d.delBg),
-		delGutter:  ld(l.delGutter, d.delGutter),
-		delWord:    ld(l.delWord, d.delWord),
-		delBar:     ld(l.delBar, d.delBar),
-		delText:    ld(l.delText, d.delText),
-		emptySide:  ld(l.emptySide, d.emptySide),
-		gapBg:      ld(l.gapBg, d.gapBg),
-		gapText:    ld(l.gapText, d.gapText),
-		cardBorder: ld(l.cardBorder, d.cardBorder),
-		headerBg:   ld(l.headerBg, d.headerBg),
-		pill:       ld(l.pill, d.pill),
-		hover:      ld(l.hover, d.hover),
-		match:      ld(l.match, d.match),
-		matchNow:   ld(l.matchNow, d.matchNow),
-		selected:   ld(l.selected, d.selected),
+		appBg:           ld(l.appBg, d.appBg),
+		code:            ld(l.code, d.code),
+		lineNumber:      ld(l.lineNumber, d.lineNumber),
+		codeBg:          ld(l.codeBg, d.codeBg),
+		addBg:           ld(l.addBg, d.addBg),
+		addGutter:       ld(l.addGutter, d.addGutter),
+		addWord:         ld(l.addWord, d.addWord),
+		addBar:          ld(l.addBar, d.addBar),
+		addText:         ld(l.addText, d.addText),
+		delBg:           ld(l.delBg, d.delBg),
+		delGutter:       ld(l.delGutter, d.delGutter),
+		delWord:         ld(l.delWord, d.delWord),
+		delBar:          ld(l.delBar, d.delBar),
+		delText:         ld(l.delText, d.delText),
+		emptySide:       ld(l.emptySide, d.emptySide),
+		gapBg:           ld(l.gapBg, d.gapBg),
+		gapText:         ld(l.gapText, d.gapText),
+		cardBorder:      ld(l.cardBorder, d.cardBorder),
+		headerBg:        ld(l.headerBg, d.headerBg),
+		pill:            ld(l.pill, d.pill),
+		hover:           ld(l.hover, d.hover),
+		match:           ld(l.match, d.match),
+		matchNow:        ld(l.matchNow, d.matchNow),
+		selected:        ld(l.selected, d.selected),
 		viewed:          ld(l.viewed, d.viewed),
 		ref:             ld(l.ref, d.ref),
 		muted:           ld(l.muted, d.muted),

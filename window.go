@@ -251,6 +251,7 @@ type window struct {
 	histSelSig              *ui.Signal[string]
 
 	helpOpen        *ui.Signal[bool]
+	shortcutsQuery  *ui.Signal[string]
 	settingsOpen    *ui.Signal[bool]
 	settingsTab     *ui.Signal[int]
 	ghTestState     *ui.Signal[string]
@@ -494,7 +495,7 @@ func newWindow(repo *git.Repo, src source) *window {
 		compactGitLogWidth:      ui.NewSignal[float32](240),
 		gitClosedRefDirs:        map[string]bool{},
 		gitRefDirsTick:          ui.NewSignal(0),
-		gitChangedFilesOpen:     ui.NewSignal(true),
+		gitChangedFilesOpen:     ui.NewSignal(false), // collapsed by default: the sidebar already lists the files
 		commitsSig:              ui.NewSignalFunc([]git.Commit(nil), nil),
 		gitAnalysisPane:         ui.NewSignal(0),
 		gitCheckedCommits:       map[string]bool{},
@@ -515,6 +516,7 @@ func newWindow(repo *git.Repo, src source) *window {
 		histSelSig:              ui.NewSignal(""),
 
 		helpOpen:       ui.NewSignal(false),
+		shortcutsQuery: ui.NewSignal(""),
 		settingsOpen:   ui.NewSignal(false),
 		settingsTab:    ui.NewSignal(0),
 		ghTestState:    ui.NewSignal(""),
@@ -1108,6 +1110,16 @@ func (w *window) loadWith(p loadParams) {
 
 	st := w.settingsSnapshot()
 	opts := git.Options{ShowWhitespace: st.ShowWhitespace, IgnoreWhitespace: st.IgnoreWhitespace}
+	// postUI, not postWork: status must not jump the publish queue.
+	statusKey := "empty.loading_diff"
+	if src.kind == sourceWorkingTree {
+		statusKey = "empty.loading_worktree"
+	}
+	w.postUI(func() {
+		if int(w.genA.Load()) == gen {
+			w.loadStatusSig.Set(w.tPeek(statusKey))
+		}
+	})
 	oldPRHead := p.oldPRHead
 	var (
 		diffFiles     []*diff.File

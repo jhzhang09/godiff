@@ -376,6 +376,13 @@ func (w *window) gitAnalysisBar(pal *palette) {
 					}
 					if selected != nil {
 						tab.Tooltip(w.recordStatus(selected, index-1))
+					} else {
+						switch index {
+						case 1:
+							tab.Tooltip(w.t("ai.review_tab_tip"))
+						case 2:
+							tab.Tooltip(w.t("ai.walkthrough_tab_tip"))
+						}
 					}
 					tab.Children(func() { ui.Text(label).Style(s.FontSize(fontBody), s.FontWeight(s.Semibold), s.TextColor(col)) })
 				}

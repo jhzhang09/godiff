@@ -1304,7 +1304,7 @@ func TestMultiCommitSelectionAndAIWalkthroughScope(t *testing.T) {
 	w.switchToAI()
 	tt.Frame()
 	aiTexts := strings.Join(tt.Texts(), "\n")
-	if !strings.Contains(aiTexts, "Analysis history") || strings.Contains(aiTexts, "Change…") || strings.Contains(aiTexts, "Outline") {
+	if !strings.Contains(aiTexts, "AI Studio") || strings.Contains(aiTexts, "Change…") || strings.Contains(aiTexts, "Outline") {
 		t.Fatalf("history must only provide record lookup and management, got: %q", aiTexts)
 	}
 	tt.Frame()

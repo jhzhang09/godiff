@@ -160,6 +160,7 @@ type Settings struct {
 	Language             string        `json:"language,omitempty"` // auto, en, zh-CN
 	IgnoreWhitespace     bool          `json:"ignoreWhitespace,omitempty"`
 	SkipNoiseFiles       bool          `json:"skipNoiseFiles,omitempty"`
+	HideEditHint         bool          `json:"hideEditHint,omitempty"`
 	PullRebase           bool          `json:"pullRebase,omitempty"`
 }
 

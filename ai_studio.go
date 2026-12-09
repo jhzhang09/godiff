@@ -14,6 +14,7 @@ func (w *window) aiStudioSidebar(pal *palette) {
 		ui.TextInput(w.aiSessionQuery).Placeholder(func() string { return w.t("ai.search_history") }).Style(s.Width(s.Fill))
 		ui.Segmented(w.aiSessionFilter, w.t("ai.filter_all"), w.t("ai.filter_review"), w.t("ai.filter_tour"))
 		ui.Checkbox(w.historyCombinations, w.t("ai.only_sets"))
+		ui.Text(w.t("ai.only_sets_tip")).Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted))
 		ui.Button(w.t("ai.return_workspace")).OnClick(w.returnFromHistory)
 	})
 }

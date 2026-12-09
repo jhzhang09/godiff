@@ -81,6 +81,10 @@ func (w *window) debugSetup(setup string) {
 		w.showPulls()
 	case "ai":
 		w.reviewWithAI()
+	case "settings":
+		w.openSettings()
+	case "shortcuts":
+		w.helpOpen.Set(true)
 	}
 }
 

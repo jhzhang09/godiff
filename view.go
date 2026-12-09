@@ -127,8 +127,14 @@ func (w *window) toolbar() {
 	pal := paletteFor(t)
 	bar := c.TitleBar()
 
-	modeTab := func(label func() string, ic *ui.SVG, active func() bool, onClick func()) {
+	modeTab := func(label func() string, ic *ui.SVG, active func() bool, onClick func(), shortcut string) {
 		btn := ui.ButtonBase().Label(label).
+			Tooltip(func() string {
+				if shortcut == "" {
+					return label()
+				}
+				return label() + " (" + shortcut + ")"
+			}).
 			Style(
 				s.Padding(4, 10),
 				s.Radius(radiusSm),
@@ -188,16 +194,16 @@ func (w *window) toolbar() {
 		}).OnClick(w.toggleSidebar)
 
 		// Repo / plan path (capped width so it never crowds center mode tabs; clickable for repo switcher)
-		ui.ButtonBase().Label(func() string { return w.t("toolbar.switch_repo") }).Tooltip(func() string { return w.t("toolbar.switch_repo") }).
+		ui.ButtonBase().Label(func() string { return w.t("toolbar.switch_repo") }).Tooltip(func() string { return w.repoPathLabel() + " · " + w.t("toolbar.switch_repo") }).
 			Style(s.Padding(3, 6), s.Radius(radiusSm), s.MaxWidth(200), s.Shrink(1), s.MinWidth(0), s.Overflow(s.Clip), s.Hover(s.Background(pal.hover))).
 			OnClick(func() { w.repoSwitcherOpen.Set(true) }).Children(func() {
 			ui.Row().Style(s.Gap(0), s.Align(s.Center), s.MinWidth(0)).Children(func() {
 				ui.Text(func() string {
 					if w.sourceSig.Get().kind == sourcePlan {
-						return filepath.Dir(abbreviateHome(w.planPath.Get())) + "/"
+						return shortDirLabelFor(filepath.Dir(abbreviateHome(w.planPath.Get())))
 					}
 					if w.repo != nil {
-						return filepath.Dir(abbreviateHome(w.repo.Root)) + "/"
+						return shortDirLabelFor(filepath.Dir(abbreviateHome(w.repo.Root)))
 					}
 					return ""
 				}).Style(s.FontSize(fontBody), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
@@ -224,7 +230,7 @@ func (w *window) toolbar() {
 			ui.Row().Style(s.Padding(3), s.Radius(radiusMd), s.Background(pal.pill), s.Gap(2), s.NoShrink(true)).Children(func() {
 				// Changes (Working Tree) with live uncommitted count badge
 				chActive := func() bool { return w.tab.Get() == 0 }
-				ui.ButtonBase().Label(func() string { return w.t("tab.tree") }).
+				ui.ButtonBase().Label(func() string { return w.t("tab.tree") }).Tooltip(func() string { return w.t("tab.tree") + " (⌘1)" }).
 					Style(
 						s.Padding(4, 10),
 						s.Radius(radiusSm),
@@ -276,16 +282,16 @@ func (w *window) toolbar() {
 
 				modeTab(func() string { return w.t("tab.git") }, iconBranch, func() bool {
 					return w.tab.Get() == 1
-				}, w.switchToGit)
+				}, w.switchToGit, "⌘2")
 
 				modeTab(func() string { return w.t("tab.reviews") }, iconPull, func() bool {
 					return w.tab.Get() == 2
-				}, w.switchToPulls)
+				}, w.switchToPulls, "⌘3")
 
 				// 4th equal workspace tab: ✦ AI Studio (with live running indicator)
 				aiActive := func() bool { return w.tab.Get() == 3 }
 				ui.ButtonBase().Label(func() string { return w.t("tab.ai") }).
-					Tooltip(func() string { return w.t("tab.ai_tip") }).
+					Tooltip(func() string { return w.t("tab.ai_tip") + " (⌘4)" }).
 					Style(
 						s.Padding(4, 10),
 						s.Radius(radiusSm),
@@ -369,7 +375,7 @@ func (w *window) toolbar() {
 			case sourceCommits:
 				chip(pal, iconCommit, w.tf("git.commits_chip", len(strings.Split(src.ref, ","))), pal.ref)
 			case sourceBranch:
-				chip(pal, iconBranch, "vs "+src.ref, pal.ref)
+				chip(pal, iconBranch, "vs "+src.ref, pal.muted)
 			case sourceRange:
 				chip(pal, iconCommit, src.ref, pal.ref)
 			case sourcePull:
@@ -379,7 +385,7 @@ func (w *window) toolbar() {
 				_, n := src.mergeRequest()
 				chip(pal, iconMerge, fmt.Sprintf("MR !%d", n), pal.ref)
 			case sourcePlan:
-				chip(pal, iconFile, "Plan", pal.ref)
+				chip(pal, iconFile, "Plan", pal.muted)
 			case sourceStash:
 				chip(pal, iconStash, src.ref, pal.ref)
 			}
@@ -450,7 +456,12 @@ func (w *window) toolbar() {
 		}, nil)
 
 		roostCapsule(pal, func() {
-			ui.ButtonBase().Label(func() string { return w.t("toolbar.copy_comments") }).Tooltip(func() string { return w.t("toolbar.copy_comments_tip") }).
+			ui.ButtonBase().Label(func() string { return w.t("toolbar.copy_comments") }).Tooltip(func() string {
+				if len(w.commentsSig.Get()) == 0 {
+					return w.t("toolbar.copy_comments_empty_tip")
+				}
+				return w.t("toolbar.copy_comments_tip")
+			}).
 				Disabled(func() bool { return len(w.commentsSig.Get()) == 0 }).
 				Style(s.Height(24), s.Padding(0, 7), s.Radius(radiusPill), s.Gap(4), s.Align(s.Center), s.Justify(s.Center),
 					s.Hover(s.Background(pal.hover))).
@@ -476,6 +487,26 @@ func (w *window) toolbar() {
 					ui.Icon(iconShare).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.TextMuted))
 				})
 			roostCapsuleDivider(pal)
+			ui.ButtonBase().Label(func() string { return w.t("toolbar.command_bar") + " (⌘K)" }).Tooltip(func() string { return w.t("toolbar.command_bar") + " (⌘K)" }).
+				Style(s.Width(26), s.Height(24), s.Radius(radiusPill), s.Align(s.Center), s.Justify(s.Center),
+					s.Hover(s.Background(pal.hover))).
+				OnClick(func() {
+					if w.cmdState != nil && w.cmdState.Open != nil {
+						w.cmdState.Open.Set(true)
+					}
+				}).
+				Children(func() {
+					ui.Icon(iconCommand).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.TextMuted))
+				})
+			roostCapsuleDivider(pal)
+			ui.ButtonBase().Label(func() string { return w.t("menu.shortcuts") + " (⇧/)" }).Tooltip(func() string { return w.t("menu.shortcuts") + " (⇧/)" }).
+				Style(s.Width(26), s.Height(24), s.Radius(radiusPill), s.Align(s.Center), s.Justify(s.Center),
+					s.Hover(s.Background(pal.hover))).
+				OnClick(func() { w.helpOpen.Set(true) }).
+				Children(func() {
+					ui.Icon(iconHelp).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.TextMuted))
+				})
+			roostCapsuleDivider(pal)
 			ui.ButtonBase().Label(func() string { return w.t("toolbar.settings") + " (⌘,)" }).Tooltip(func() string { return w.t("toolbar.settings") + " (⌘,)" }).
 				Style(s.Width(26), s.Height(24), s.Radius(radiusPill), s.Align(s.Center), s.Justify(s.Center),
 					s.Hover(s.Background(pal.hover))).
@@ -485,6 +516,31 @@ func (w *window) toolbar() {
 				})
 		})
 	})
+}
+
+// shortDirLabelFor renders a directory for the toolbar's muted prefix:
+// at most the last two segments, so the repo name beside it stays the
+// readable part. The full path lives in the button tooltip.
+func shortDirLabelFor(dir string) string {
+	if dir == "" || dir == "." || dir == "/" {
+		return ""
+	}
+	dir = strings.TrimSuffix(dir, "/")
+	parts := strings.Split(dir, "/")
+	if len(parts) > 4 || len(dir) > 22 {
+		return "…/" + parts[len(parts)-1] + "/"
+	}
+	return dir + "/"
+}
+
+func (w *window) repoPathLabel() string {
+	if w.sourceSig != nil && w.sourceSig.Peek().kind == sourcePlan {
+		return abbreviateHome(w.planPath.Get())
+	}
+	if w.repo != nil {
+		return abbreviateHome(w.repo.Root)
+	}
+	return "Godiff"
 }
 
 func (w *window) mainArea() {
@@ -774,27 +830,53 @@ func (w *window) repoSwitcherDialog() {
 func (w *window) shortcutsHelp() {
 	ui.Dialog(w.helpOpen, func(panel ui.Element) {
 		pal := paletteFor(ui.Current().Theme())
-		panel.Style(roostDialogPanelStyle(pal, 780)...).Children(func() {
+		panel.Style(roostDialogPanelStyle(pal, 860)...).Children(func() {
 			ui.Dynamic(func() {
 				roostDialogHeader(pal, nil, w.t("shortcuts.title"), func() { w.helpOpen.Set(false) })
+				ui.TextInput(w.shortcutsQuery).Placeholder(func() string { return w.t("shortcuts.filter") }).Label(func() string { return w.t("shortcuts.filter") }).Style(s.Width(s.Fill))
 				// The rows come from the shortcut registry, so the panel cannot
 				// drift from the keys the window binds. Two columns keep every
 				// section on screen at once; the scroll view is only a safety
 				// net for short windows.
-				ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(600)).Children(func() {
+				query := strings.ToLower(strings.TrimSpace(w.shortcutsQuery.Get()))
+				match := func(d shortcutDef) bool {
+					if query == "" {
+						return true
+					}
+					hay := strings.ToLower(w.t(d.Help) + " " + shortcutKeycap(d) + " " + d.ID)
+					return strings.Contains(hay, query)
+				}
+				anyVisible := false
+				for _, d := range shortcutDefs() {
+					if match(d) {
+						anyVisible = true
+						break
+					}
+				}
+				ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(640)).Children(func() {
+					if !anyVisible {
+						ui.Text(w.t("shortcuts.no_matches")).Style(s.FontSize(fontBody), s.TextColor(s.Palette.TextMuted), s.Padding(12))
+						return
+					}
 					ui.Row().Style(s.Width(s.Fill), s.Gap(28), s.Align(s.Start)).Children(func() {
 						for _, col := range [][]string{{secNav, secGit}, {secDiff, secAI}} {
 							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4), s.PaddingRight(8)).Children(func() {
 								for _, sec := range col {
+									var visible []shortcutDef
+									for _, def := range shortcutDefs() {
+										if def.Section == sec && match(def) {
+											visible = append(visible, def)
+										}
+									}
+									if len(visible) == 0 {
+										continue
+									}
 									ui.Text(w.t(sec)).Style(s.FontSize(fontSmall), s.FontWeight(s.Bold),
 										s.TextColor(s.Palette.TextMuted), s.PaddingTop(6))
-									for _, def := range shortcutDefs() {
-										if def.Section != sec {
-											continue
-										}
+									for _, def := range visible {
 										d := def
-										ui.Row().Style(s.Align(s.Center), s.Padding(2, 0), s.Gap(10)).Children(func() {
-											ui.Row().Style(s.Width(120), s.NoShrink(true)).Children(func() {
+										ui.Row().Style(s.Align(s.Center), s.Padding(2, 0), s.Gap(8)).Children(func() {
+											ui.Row().Style(s.Width(100), s.NoShrink(true)).Children(func() {
 												roostKeycap(pal, shortcutKeycap(d))
 											})
 											ui.Text(w.t(d.Help)).Style(s.FontSize(fontBody), s.Grow(1))

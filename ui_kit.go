@@ -6,13 +6,33 @@ import (
 )
 
 func roostSidebarHeader[T1 ui.StringValue, T2 ui.StringValue](pal *palette, title T1, count T2, trailing func()) {
-	ui.Row().Style(s.Padding(4, 12, 8), s.Gap(6), s.Align(s.Center)).Children(func() {
+	ui.Row().Style(s.Padding(4, 12, 8), s.Gap(7), s.Align(s.Center)).Children(func() {
 		ui.Text(title).Style(s.FontSize(fontHeading), s.FontWeight(s.Semibold), s.TextColor(pal.inkPrimary), s.SingleLine(true))
-		ui.Text(count).Style(s.FontSize(fontHeading), s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Grow(1))
+		ui.Show(func() bool { return stringValue(count) != "" }, func() {
+			ui.Text(count).Style(s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted),
+				s.Padding(1, 7), s.Radius(radiusPill), s.Background(pal.pill), s.SingleLine(true))
+		}, nil)
+		ui.Box().Style(s.Grow(1))
 		if trailing != nil {
 			trailing()
 		}
 	})
+}
+
+// stringValue resolves a ui.StringValue without a reactive context, for
+// conditionals over header counts and similar single-read sites.
+func stringValue[T ui.StringValue](v T) string {
+	switch x := any(v).(type) {
+	case string:
+		return x
+	case func() string:
+		return x()
+	case *ui.Signal[string]:
+		return x.Get()
+	case *ui.Memo[string]:
+		return x.Get()
+	}
+	return ""
 }
 
 func roostKeycap(pal *palette, key string) {

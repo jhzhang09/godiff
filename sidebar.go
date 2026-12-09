@@ -417,6 +417,8 @@ func (w *window) fileTree(pal *palette) {
 							sc = pal.addText
 						case diff.Deleted:
 							sc = pal.delText
+						case diff.Modified:
+							sc = pal.ref
 						case diff.Renamed:
 							sc = pal.ref
 						}
@@ -495,20 +497,20 @@ func (w *window) sidebarFooter(pal *palette) {
 					catRow(w.t("sidebar.other"), otherA, otherD)
 				})
 			}
-			ui.Row().Style(s.Padding(6, 12, 10), s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Column().Style(s.Padding(8, 12, 12), s.Gap(8)).Children(func() {
 				summary := w.tf("sidebar.total_files", w.fileCountLabel(len(files)), adds, dels)
 				if viewed > 0 {
 					summary = w.tf("sidebar.viewed_summary", viewed, len(files), adds, dels)
 				}
 				ui.Text(summary).
-					Style(s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.NoWrap(true))
+					Style(s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted))
 				if src.kind == sourceWorkingTree && len(files) > 0 {
 					ui.PrimaryButton(func() string {
 						if w.commitOpen.Get() {
 							return w.t("sidebar.back_to_diff")
 						}
 						return w.t("toolbar.commit")
-					}).OnClick(w.toggleCommit)
+					}).Style(s.Width(s.Fill)).OnClick(w.toggleCommit)
 				}
 			})
 		})

@@ -248,6 +248,9 @@ func (v *welcome) view() {
 		} else {
 			ui.Text(tr(st, "welcome.subtitle")).Style(s.FontSize(fontSubhead), s.TextColor(s.Palette.TextMuted))
 		}
+		if v.err == nil {
+			ui.Text(tr(st, "welcome.features")).Style(s.FontSize(fontBody), s.TextColor(s.Palette.TextMuted))
+		}
 		ui.Row().Style(s.Gap(8)).Children(func() {
 			ui.PrimaryButton(tr(st, "welcome.open_repo")).OnClick(openFolder)
 			ui.Button(tr(st, "welcome.open_plan")).OnClick(func() {
@@ -261,6 +264,31 @@ func (v *welcome) view() {
 				}()
 			})
 		})
+		recents := state.recent()
+		if len(recents) > 5 {
+			recents = recents[:5]
+		}
+		if len(recents) > 0 {
+			ui.Column().Style(s.Gap(2), s.Width(s.Fill), s.MaxWidth(420), s.PaddingTop(6)).Children(func() {
+				ui.Text(tr(st, "welcome.recent")).Style(s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted))
+				for _, r := range recents {
+					if r == "" {
+						continue
+					}
+					root := r
+					ui.ButtonBase().Label(root).Style(s.Width(s.Fill), s.Padding(7, 10), s.Radius(radiusMd), s.Align(s.Start), s.Hover(s.Background(s.Palette.SurfaceHover))).OnClick(func() {
+						closeWelcome()
+						go openRecent(root)
+					}).Children(func() {
+						ui.Column().Style(s.Gap(1), s.MinWidth(0)).Children(func() {
+							ui.Text(filepath.Base(root)).Style(s.FontSize(fontBody), s.FontWeight(s.Semibold), s.SingleLine(true))
+							ui.Text(abbreviateHome(root)).Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+						})
+					})
+				}
+			})
+		}
+		ui.Text(tr(st, "welcome.hints")).Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted))
 	})
 }
 
@@ -276,7 +304,7 @@ func showWelcome(err error) {
 	welcomeWin = mygo.NewWindow(mygo.WindowOptions{
 		Title:         "Godiff",
 		Width:         640,
-		Height:        420,
+		Height:        500,
 		MinWidth:      480,
 		MinHeight:     320,
 		TitleBarStyle: mygo.TitleBarHiddenInset,

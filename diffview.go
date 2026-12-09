@@ -338,6 +338,33 @@ func (w *window) diffSurface() {
 								})
 							}, nil)
 
+							// One-time hint: working-tree files edit in place.
+							ui.Show(func() bool {
+								if w.settingsSig.Get().HideEditHint {
+									return false
+								}
+								if w.sourceSig.Get().kind != sourceWorkingTree {
+									return false
+								}
+								for _, f := range w.filesSig.Get() {
+									if w.isFileEditable(f) {
+										return true
+									}
+								}
+								return false
+							}, func() {
+								ui.Dynamic(func() {
+									ui.Row().Style(s.Padding(8, 12), s.Radius(radiusMd), s.Gap(8), s.Align(s.Center),
+										s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
+										ui.Icon(iconPencil).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.Accent))
+										ui.Text(func() string { return w.t("diff.edit_hint") }).Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted), s.Grow(1))
+										ui.Button(w.t("shortcuts.close")).OnClick(func() {
+											cfg.Update(func(st *Settings) { st.HideEditHint = true })
+										})
+									})
+								})
+							}, nil)
+
 							// Commit message / PR / MR / AI summary banners
 							ui.Dynamic(func() {
 								src := w.sourceSig.Get()
@@ -1039,16 +1066,52 @@ func (w *window) fileHeader(idx int, f *fileState) {
 			})
 		}
 
-		// Viewed checkbox (reactive to viewedTick)
+		// Viewed toggle pill (reactive to viewedTick). A pill reads as a
+		// state you switch, unlike the old empty checkbox square.
 		ui.Dynamic(func() {
 			_ = w.viewedTick.Get()
 			viewedSig := ui.NewSignal(w.isViewed(f.File))
-			ui.Checkbox(viewedSig, w.t("diff.viewed")).OnChange(func() {
-				w.setViewed(f, viewedSig.Peek())
-			})
+			ui.ButtonBase().Label(func() string { return w.t("diff.viewed") }).
+				Style(s.Padding(3, 10), s.Radius(radiusPill), s.BorderWidth(1),
+					s.BorderColor(func() s.Color {
+						if viewedSig.Peek() {
+							return pal.viewed
+						}
+						return pal.cardBorder
+					}),
+					s.Background(func() s.Color {
+						if viewedSig.Peek() {
+							return pal.viewed.Alpha(0.14)
+						}
+						return s.Transparent
+					}),
+					s.Hover(s.Background(pal.hover))).
+				OnClick(func() {
+					w.setViewed(f, !viewedSig.Peek())
+				}).
+				Children(func() {
+					ui.Text(func() string {
+						if viewedSig.Get() {
+							return "✓ " + w.t("diff.viewed")
+						}
+						return w.t("diff.viewed")
+					}).Style(s.FontSize(fontSmall),
+						s.FontWeight(func() s.Weight {
+							if viewedSig.Get() {
+								return s.Semibold
+							}
+							return s.Regular
+						}),
+						s.TextColor(func() s.Color {
+							if viewedSig.Get() {
+								return pal.viewed
+							}
+							return s.Palette.TextMuted
+						}))
+				})
 		})
 
-		iconButton(iconSparkle, w.t("diff.ask_ai")).OnClick(func() {
+		iconButton(iconSparkle, w.t("diff.ask_ai")).Tooltip(w.t("diff.ask_ai_tip")).OnClick(func() {
 			w.openAskAI(f)
 		})
 

@@ -70,7 +70,7 @@ func (w *window) settingsDialog() {
 							s.Width(s.Fill),
 							s.Padding(8, 10),
 							s.Radius(radiusSm),
-							s.Align(s.Center),
+							s.Align(s.Start), s.Justify(s.Start),
 							s.Background(func() s.Color {
 								if w.settingsTab.Get() == i {
 									return s.Palette.Accent.Alpha(0.14)
@@ -145,8 +145,10 @@ func (w *window) settingsDialog() {
 }
 
 func (w *window) settingRow(label string, control func()) {
-	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
-		ui.Text(label).Style(s.FontSize(fontBody), s.FontWeight(s.Medium), s.SingleLine(true), s.NoShrink(true), s.Grow(1))
+	// Label above control, at a consistent left edge: every row reads
+	// the same way regardless of the control's width.
+	ui.Column().Style(s.Width(s.Fill), s.Gap(7)).Children(func() {
+		ui.Text(label).Style(s.FontSize(fontBody), s.FontWeight(s.Medium), s.SingleLine(true))
 		control()
 	})
 }
@@ -241,7 +243,7 @@ func (w *window) settingsAppearanceTab(pal *palette, st Settings) {
 	}
 	customSig := ui.NewSignal(customVal)
 	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-		ui.Text(w.t("settings.code_theme.custom")).Style(s.FontSize(fontBody), s.TextColor(s.Palette.TextMuted))
+		ui.Text(w.t("settings.code_theme.custom")).Style(s.FontSize(fontBody), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text))
 		ui.Row().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
 			ui.TextInput(customSig).Placeholder("/path/to/theme.json").Style(s.Grow(1))
 			ui.Button(w.t("settings.apply")).OnClick(func() {
@@ -321,7 +323,7 @@ func (w *window) settingsEditorTab(pal *palette, st Settings) {
 	w.settingRow(w.t("settings.font_size"), func() {
 		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 			ui.Button("−").OnClick(func() { changeFontSize(-1) })
-			ui.Text(strconv.Itoa(st.CodeFontSize) + " px").Style(s.FontSize(fontBody), s.Width(46))
+			ui.Text(strconv.Itoa(st.CodeFontSize)+" px").Style(s.FontSize(fontBody), s.Width(46))
 			ui.Button("+").OnClick(func() { changeFontSize(1) })
 		})
 	})
