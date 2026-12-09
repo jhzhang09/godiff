@@ -85,6 +85,8 @@ func (w *window) debugSetup(setup string) {
 		w.openSettings()
 	case "shortcuts":
 		w.helpOpen.Set(true)
+	case "refresh":
+		w.refresh()
 	}
 }
 
