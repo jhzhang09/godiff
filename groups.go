@@ -163,7 +163,7 @@ func (w *window) regroup() {
 			if !ok {
 				if rest < 0 {
 					rest = len(w.groups)
-					w.groups = append(w.groups, fileGroup{key: "unreviewed", label: "Not in the review", summary: "Files that changed since the agent's review.", ai: true})
+					w.groups = append(w.groups, fileGroup{key: "unreviewed", label: w.tPeek("ai.ungrouped_files"), ai: true})
 				}
 				gi = rest
 			}
@@ -210,17 +210,17 @@ func (w *window) groupControl(pal *palette) {
 			{groupAI, w.t("sidebar.group.ai")},
 		}
 		ui.Row().Style(s.Padding(0, 10, 6), s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Row().Style(s.Padding(2), s.Radius(8), s.Background(pal.pill), s.Gap(2), s.Grow(1)).Children(func() {
+			ui.Row().Style(s.Padding(2), s.Radius(radiusMd), s.Background(pal.pill), s.Gap(2), s.Grow(1)).Children(func() {
 				for _, it := range items {
 					m := it.mode
 					active := cur == m
 					seg := ui.ButtonBase().Label(it.label).
-						Style(s.Grow(1), s.Padding(4, 8), s.Radius(6), s.Align(s.Center), s.Justify(s.Center)).
+						Style(s.Grow(1), s.Padding(4, 8), s.Radius(radiusSm), s.Align(s.Center), s.Justify(s.Center)).
 						OnClick(func() { w.chooseGrouping(m) })
 					if active {
 						seg.Style(
 							s.Background(pal.headerBg),
-							s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: s.RGBA(0, 0, 0, 0.12)}),
+							s.Shadow(shadowThumb(pal)),
 						)
 					} else {
 						seg.Style(s.Hover(s.Background(pal.hover)))
@@ -232,7 +232,7 @@ func (w *window) groupControl(pal *palette) {
 							col = s.Palette.Text
 							wt = s.Semibold
 						}
-						ui.Text(it.label).Style(s.FontSize(11), s.FontWeight(wt), s.TextColor(col))
+						ui.Text(it.label).Style(s.FontSize(fontSmall), s.FontWeight(wt), s.TextColor(col))
 					})
 				}
 			})
@@ -242,12 +242,12 @@ func (w *window) groupControl(pal *palette) {
 
 func (w *window) groupHeaderCard(gi int, g fileGroup, members []int) {
 	pal := paletteFor(ui.Current().Theme())
-	ui.Column().Style(s.Width(s.Fill), s.Padding(10, 14), s.Radius(8), s.Gap(4),
+	ui.Column().Style(s.Width(s.Fill), s.Padding(10, 14), s.Radius(radiusMd), s.Gap(4),
 		s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Text(g.label).Style(s.FontSize(13), s.FontWeight(s.Bold), s.NoShrink(true))
+			ui.Text(g.label).Style(s.FontSize(fontSubhead), s.FontWeight(s.Bold), s.NoShrink(true))
 			if g.critical {
-				ui.Text(w.t("diff.critical")).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.Padding(1, 6), s.Radius(5),
+				ui.Text(w.t("diff.critical")).Style(s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.Padding(1, 6), s.Radius(radiusSm),
 					s.Background(pal.delBg), s.TextColor(pal.delText), s.NoShrink(true))
 			}
 			ui.Box().Style(s.Grow(1))
@@ -262,7 +262,7 @@ func (w *window) groupHeaderCard(gi int, g fileGroup, members []int) {
 				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 					ui.Text(w.tf("diff.group_viewed", viewed, len(members))).
 						Tooltip(w.t("diff.viewed_tooltip")).
-						Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+						Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 					if len(members) > 0 {
 						if viewed < len(members) {
 							ui.Button(w.t("diff.mark_group_viewed")).OnClick(func() {
@@ -278,7 +278,7 @@ func (w *window) groupHeaderCard(gi int, g fileGroup, members []int) {
 			})
 		})
 		if strings.TrimSpace(g.summary) != "" {
-			ui.Text(g.summary).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Width(s.Fill))
+			ui.Text(g.summary).Style(s.FontSize(fontBody), s.TextColor(s.Palette.TextMuted), s.Width(s.Fill))
 		}
 	})
 	_ = gi

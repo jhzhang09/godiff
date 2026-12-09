@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/egoist/godiff/internal/diff"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -11,7 +12,15 @@ import (
 
 type findMatch struct {
 	file int
-	line int // 1-based line number
+	line int // 从 1 开始的行号
+	side side
+}
+
+func searchLineLocation(l diff.Line) (side, int) {
+	if l.New == 0 {
+		return sideOld, l.Old
+	}
+	return sideNew, l.New
 }
 
 func (w *window) findBar() {
@@ -35,11 +44,8 @@ func (w *window) findBar() {
 			for _, h := range f.Hunks {
 				for _, l := range h.Lines {
 					if strings.Contains(strings.ToLower(l.Text), q) {
-						ln := l.New
-						if ln == 0 {
-							ln = l.Old
-						}
-						out = append(out, findMatch{file: fi, line: ln})
+						sd, ln := searchLineLocation(l)
+						out = append(out, findMatch{file: fi, line: ln, side: sd})
 					}
 				}
 			}
@@ -62,10 +68,10 @@ func (w *window) findBar() {
 					}
 				}
 			}
-			if open && idx >= 0 && idx < len(ms) {
+			if open && idx >= 0 && idx < len(ms) && w.pendingReveal.Peek() == nil {
 				m := ms[idx]
 				if m.file >= 0 && m.file < len(w.files) {
-					w.jumpToFileLine(w.files[m.file].Path, m.line)
+					w.revealFileLocation(w.files[m.file], m.side, m.line)
 				}
 			}
 			return struct{}{}
@@ -78,11 +84,12 @@ func (w *window) findBar() {
 }
 
 type globalFileMatches struct {
-	path  string
+	file  *fileState
 	items []globalLineMatch
 }
 
 type globalLineMatch struct {
+	side side
 	line int
 	text string
 }
@@ -111,17 +118,12 @@ func (w *window) globalSearchDialog() {
 						continue
 					}
 					var items []globalLineMatch
-					seenLine := map[int]bool{}
 					for _, h := range f.Hunks {
 						for _, l := range h.Lines {
 							if strings.Contains(strings.ToLower(l.Text), q) {
-								ln := l.New
-								if ln == 0 {
-									ln = l.Old
-								}
-								if ln > 0 && !seenLine[ln] {
-									seenLine[ln] = true
-									items = append(items, globalLineMatch{line: ln, text: strings.TrimSpace(l.Text)})
+								sd, ln := searchLineLocation(l)
+								if ln > 0 {
+									items = append(items, globalLineMatch{line: ln, side: sd, text: strings.TrimSpace(l.Text)})
 									total++
 									if total >= 200 {
 										break
@@ -134,7 +136,7 @@ func (w *window) globalSearchDialog() {
 						}
 					}
 					if len(items) > 0 {
-						out = append(out, globalFileMatches{path: f.Path, items: items})
+						out = append(out, globalFileMatches{file: f, items: items})
 					}
 					if total >= 200 {
 						break
@@ -148,33 +150,36 @@ func (w *window) globalSearchDialog() {
 					ui.Dynamic(func() {
 						q := strings.TrimSpace(w.globalSearchQuery.Get())
 						if q == "" {
-							ui.Text(w.t("find.empty_hint")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Padding(8))
+							ui.Text(w.t("find.empty_hint")).Style(s.FontSize(fontBody), s.TextColor(s.Palette.TextMuted), s.Padding(8))
 							return
 						}
 						groups := results.Get()
 						if len(groups) == 0 {
-							ui.Text(w.t("find.no_matches")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Padding(8))
+							ui.Text(w.t("find.no_matches")).Style(s.FontSize(fontBody), s.TextColor(s.Palette.TextMuted), s.Padding(8))
 							return
 						}
 						for _, g := range groups {
 							grp := g
-							ui.Column().Style(s.Width(s.Fill), s.Gap(2), s.Padding(6, 8), s.Radius(8),
+							ui.Column().Style(s.Width(s.Fill), s.Gap(2), s.Padding(6, 8), s.Radius(radiusMd),
 								s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
-								ui.Text(fmt.Sprintf("%s (%d)", grp.path, len(grp.items))).
-									Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(s.Palette.Accent), s.SingleLine(true))
+								ui.Text(fmt.Sprintf("%s (%d)", grp.file.Path, len(grp.items))).
+									Style(s.FontSize(fontSmall), s.FontWeight(s.Bold), s.TextColor(s.Palette.Accent), s.SingleLine(true))
 								for _, it := range grp.items {
 									item := it
-									ui.ButtonBase().Label(item.text).Style(s.Width(s.Fill), s.Padding(4, 6), s.Radius(5),
+									ui.ButtonBase().Label(item.text).Style(s.Width(s.Fill), s.Padding(4, 6), s.Radius(radiusSm),
 										s.Hover(s.Background(pal.hover))).OnClick(func() {
 										w.globalSearchOpen.Set(false)
-										if w.tab.Peek() == 3 {
-											w.tab.Set(w.workspaceTabForSource(w.source))
-										}
-										w.jumpToFileLine(grp.path, item.line)
+										w.commitOpen.Set(false)
+										w.tab.Set(w.workspaceTabForSource(w.source))
+										w.revealFileLocation(grp.file, item.side, item.line)
 									}).Children(func() {
 										ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-											ui.Textf("L%d", item.line).Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(pal.ref), s.NoShrink(true))
-											ui.Text(item.text).Style(s.Font(w.codeFont()), s.FontSize(11), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+											prefix := "L"
+											if item.side == sideOld {
+												prefix = "−L"
+											}
+											ui.Textf("%s%d", prefix, item.line).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(pal.ref), s.NoShrink(true))
+											ui.Text(item.text).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 										})
 									})
 								}

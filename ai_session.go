@@ -21,34 +21,41 @@ const (
 	aiModeWalkthrough = 1
 )
 
-// AISession represents a unified AI analysis session for a repository scope.
-// A single session can hold both an AI Review (Analysis) and an AI Walkthrough,
-// and multiple sessions can exist for the same scope without overwriting each other.
+// AISession 保存一次生成及其阅读状态。新任务只生成一种结果；旧记录可同时包含审查和导览。
 type AISession struct {
-	ID           string             `json:"id"`
-	RepoRoot     string             `json:"repoRoot"`
-	SourceKind   sourceKind         `json:"sourceKind"`
-	SourceRef    string             `json:"sourceRef"`
-	ScopeLabel   string             `json:"scopeLabel,omitempty"`
-	HeadHash     string             `json:"headHash,omitempty"`
-	Title        string             `json:"title,omitempty"`
-	CreatedAt    time.Time          `json:"createdAt"`
-	UpdatedAt    time.Time          `json:"updatedAt"`
-	Fingerprints map[string]string  `json:"fingerprints,omitempty"`
-	Review       *agent.Analysis    `json:"review,omitempty"`
-	Walkthrough  *agent.Walkthrough `json:"walkthrough,omitempty"`
-	ActiveStep   int                `json:"activeStep,omitempty"`
-	Reviewed     map[string]bool    `json:"reviewed,omitempty"`
-	ShowOverview bool               `json:"showOverview,omitempty"`
-	SkippedCount int                `json:"skippedCount,omitempty"`
-	RulesPath    string             `json:"rulesPath,omitempty"`
+	Status          [2]string          `json:"status,omitempty"`
+	StartedAt       [2]time.Time       `json:"startedAt,omitempty"`
+	ScopeSubject    string             `json:"scopeSubject,omitempty"`
+	ID              string             `json:"id"`
+	RepoRoot        string             `json:"repoRoot"`
+	SourceKind      sourceKind         `json:"sourceKind"`
+	SourceRef       string             `json:"sourceRef"`
+	LastViewed      [2]time.Time       `json:"lastViewed,omitempty"`
+	ReviewError     string             `json:"reviewError,omitempty"`
+	TourError       string             `json:"tourError,omitempty"`
+	GeneratedAt     time.Time          `json:"generatedAt,omitempty"`
+	ScopeLabel      string             `json:"scopeLabel,omitempty"`
+	HeadHash        string             `json:"headHash,omitempty"`
+	Title           string             `json:"title,omitempty"`
+	CreatedAt       time.Time          `json:"createdAt"`
+	UpdatedAt       time.Time          `json:"updatedAt"`
+	Fingerprints    map[string]string  `json:"fingerprints,omitempty"`
+	Review          *agent.Analysis    `json:"review,omitempty"`
+	Walkthrough     *agent.Walkthrough `json:"walkthrough,omitempty"`
+	SelectedFinding int                `json:"selectedFinding,omitempty"`
+	ReviewScrollY   float32            `json:"reviewScrollY,omitempty"`
+	ActiveStep      int                `json:"activeStep,omitempty"`
+	Reviewed        map[string]bool    `json:"reviewed,omitempty"`
+	ShowOverview    bool               `json:"showOverview,omitempty"`
+	SkippedCount    int                `json:"skippedCount,omitempty"`
+	RulesPath       string             `json:"rulesPath,omitempty"`
 }
 
 func (s *AISession) Source() source {
 	if s == nil {
 		return source{}
 	}
-	return source{kind: s.SourceKind, ref: s.SourceRef}
+	return normalizeSource(source{kind: s.SourceKind, ref: s.SourceRef})
 }
 
 type aiJobState struct {
@@ -71,8 +78,8 @@ type aiSessionRuntime struct {
 	fixJob        aiJobState
 	fixTarget     string
 	fixResult     *agent.FixResult
+	saveErr       string
 	findingFilter int // 0=all, 1=critical only, 2=notes/suggestions only
-	reviewFolded  bool
 	allNotes      bool
 }
 
@@ -143,7 +150,11 @@ func normalizeSource(src source) source {
 	if src.kind == sourceCommits && src.ref != "" {
 		parts := strings.Split(src.ref, ",")
 		slices.Sort(parts)
+		parts = slices.Compact(parts)
 		src.ref = strings.Join(parts, ",")
+		if len(parts) == 1 {
+			src.kind = sourceCommit
+		}
 	}
 	return src
 }
@@ -175,6 +186,16 @@ func (w *window) ensureAISessionsLoaded() {
 			if json.Unmarshal(data, &sess) != nil || sess.ID == "" || sess.RepoRoot != root {
 				continue
 			}
+			for mode := 0; mode < 2; mode++ {
+				if sess.Status[mode] == "running" {
+					sess.Status[mode] = "interrupted"
+					if mode == aiModeReview {
+						sess.ReviewError = w.tPeek("ai.interrupted")
+					} else {
+						sess.TourError = w.tPeek("ai.interrupted")
+					}
+				}
+			}
 			if sess.Reviewed == nil {
 				sess.Reviewed = map[string]bool{}
 			}
@@ -182,10 +203,14 @@ func (w *window) ensureAISessionsLoaded() {
 				sess.ScopeLabel = w.sourceScopeLabel(sess.Source())
 			}
 			w.aiSessions[sess.ID] = &aiSessionRuntime{
-				session:  &sess,
+				session:   &sess,
+				reviewJob: aiJobState{err: sess.ReviewError}, tourJob: aiJobState{err: sess.TourError},
 				filePath: fp,
 			}
-			migratedLegacyKeys[analysisKey(root, sess.Source())] = true
+			key := analysisKey(root, sess.Source())
+			if sess.ID == "legacy-"+key[:min(12, len(key))] {
+				migratedLegacyKeys[key] = true
+			}
 		}
 	}
 
@@ -263,6 +288,11 @@ func (w *window) ensureAISessionsLoaded() {
 
 	for k, pair := range legacyByKey {
 		if migratedLegacyKeys[k] {
+			for _, rt := range w.aiSessions {
+				if rt.session.ID == "legacy-"+k[:min(12, len(k))] {
+					rt.legacyFiles = append(rt.legacyFiles, pair.files...)
+				}
+			}
 			continue
 		}
 		id := "legacy-" + k[:min(12, len(k))]
@@ -336,11 +366,13 @@ func deriveSessionTitle(sess *AISession) string {
 	return sess.ScopeLabel
 }
 
-func (w *window) saveAISession(rt *aiSessionRuntime) {
+func (w *window) saveAISession(rt *aiSessionRuntime) bool {
 	if rt == nil || rt.session == nil || w.repo == nil {
-		return
+		return false
 	}
 	sess := rt.session
+	sess.ReviewError = rt.reviewJob.err
+	sess.TourError = rt.tourJob.err
 	if sess.ID == "" {
 		sess.ID = newSessionID()
 	}
@@ -359,28 +391,39 @@ func (w *window) saveAISession(rt *aiSessionRuntime) {
 	if rt.filePath == "" {
 		rt.filePath = filepath.Join(aiSessionsDir(), sess.ID+".json")
 	}
-	if err := os.MkdirAll(filepath.Dir(rt.filePath), 0o755); err != nil {
-		return
+	err := writeAnalysisRecord(rt.filePath, sess)
+	if err != nil {
+		rt.saveErr = w.tfPeek("ai.save_failed", err)
+		w.toast(rt.saveErr)
+		w.bumpAITick()
+		return false
 	}
-	if data, err := json.MarshalIndent(sess, "", "  "); err == nil {
-		dir := filepath.Dir(rt.filePath)
-		if tmp, err := os.CreateTemp(dir, ".session-*.tmp"); err == nil {
-			tmpPath := tmp.Name()
-			if _, wErr := tmp.Write(data); wErr == nil {
-				if cErr := tmp.Close(); cErr == nil {
-					if rErr := os.Rename(tmpPath, rt.filePath); rErr != nil {
-						_ = os.Remove(tmpPath)
-					}
-				} else {
-					_ = os.Remove(tmpPath)
-				}
-			} else {
-				_ = tmp.Close()
-				_ = os.Remove(tmpPath)
-			}
-		}
-	}
+	rt.saveErr = ""
 	w.bumpAITick()
+	return true
+}
+
+func writeAnalysisRecord(path string, sess *AISession) error {
+	data, err := json.MarshalIndent(sess, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err = os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".session-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err = tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err = tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 func (w *window) bumpAITick() {
@@ -407,11 +450,7 @@ func (w *window) listAISessions() []*aiSessionRuntime {
 		out = append(out, rt)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
-		ri, rj := out[i].anyRunning(), out[j].anyRunning()
-		if ri != rj {
-			return ri
-		}
-		ti, tj := out[i].session.UpdatedAt, out[j].session.UpdatedAt
+		ti, tj := out[i].session.versionTime(), out[j].session.versionTime()
 		if ti.IsZero() {
 			ti = out[i].reviewJob.started
 			if out[i].tourJob.started.After(ti) {
@@ -512,24 +551,11 @@ func (w *window) fileChangedSinceReview(path string) bool {
 }
 
 func (w *window) activeReviewForSource(src source) *aiSessionRuntime {
-	w.ensureAISessionsLoaded()
-	src = normalizeSource(src)
-	var best *aiSessionRuntime
-	for _, rt := range w.aiSessions {
-		if rt == nil || rt.session == nil || rt.session.Review == nil {
-			continue
-		}
-		if normalizeSource(rt.session.Source()) != src {
-			continue
-		}
-		if src.kind == sourceWorkingTree && !w.sessionFreshForWorktree(rt) {
-			continue
-		}
-		if best == nil || rt.session.UpdatedAt.After(best.session.UpdatedAt) {
-			best = rt
-		}
+	rt := w.preferredRecord(src, aiModeReview)
+	if rt != nil && rt.session.Review != nil && w.sessionFreshForWorktree(rt) {
+		return rt
 	}
-	return best
+	return nil
 }
 
 func (w *window) activeRunningReviewForSource(src source) *aiSessionRuntime {
@@ -541,27 +567,6 @@ func (w *window) activeRunningReviewForSource(src source) *aiSessionRuntime {
 		}
 	}
 	return nil
-}
-
-func (w *window) findLatestSessionForSource(src source, requireFreshWorktree bool) *aiSessionRuntime {
-	w.ensureAISessionsLoaded()
-	src = normalizeSource(src)
-	var best *aiSessionRuntime
-	for _, rt := range w.aiSessions {
-		if rt == nil || rt.session == nil {
-			continue
-		}
-		if normalizeSource(rt.session.Source()) != src {
-			continue
-		}
-		if requireFreshWorktree && src.kind == sourceWorkingTree && !w.sessionFreshForWorktree(rt) {
-			continue
-		}
-		if best == nil || rt.session.UpdatedAt.After(best.session.UpdatedAt) {
-			best = rt
-		}
-	}
-	return best
 }
 
 func (w *window) createAISession(src source) *aiSessionRuntime {
@@ -598,61 +603,27 @@ func (w *window) createAISession(src source) *aiSessionRuntime {
 }
 
 func (w *window) selectAISessionInMode(id string, mode int) {
-	w.aiViewMode.Set(mode)
-	w.selectAISession(id)
+	w.ensureAISessionsLoaded()
+	if rt := w.aiSessions[id]; rt != nil {
+		w.openHistoryRecord(rt, mode)
+	}
 }
 
 func (w *window) selectAISession(id string) {
 	w.ensureAISessionsLoaded()
-	rt := w.aiSessions[id]
-	if rt == nil || rt.session == nil {
-		return
-	}
-	prevID := w.activeAISessionID.Peek()
-	w.commitOpen.Set(false)
-	w.tab.Set(3)
-	w.sidebarShown.Set(true)
-	w.activeAISessionID.Set(id)
-	if id != prevID {
-		if w.aiFindingSelSig != nil {
-			w.aiFindingSelSig.Set(0)
+	if rt := w.aiSessions[id]; rt != nil {
+		mode := w.aiViewMode.Peek()
+		if !rt.hasMode(mode) && rt.hasMode(1-mode) {
+			mode = 1 - mode
 		}
-		if w.aiReviewScroll != nil {
-			w.aiReviewScroll.ScrollTo(0, 0)
-		}
+		w.openHistoryRecord(rt, mode)
 	}
-
-	curMode := w.aiViewMode.Peek()
-	if curMode == aiModeReview && rt.session.Review == nil && !rt.reviewJob.running && (rt.session.Walkthrough != nil || rt.tourJob.running) {
-		w.aiViewMode.Set(aiModeWalkthrough)
-	} else if curMode == aiModeWalkthrough && rt.session.Walkthrough == nil && !rt.tourJob.running && (rt.session.Review != nil || rt.reviewJob.running) {
-		w.aiViewMode.Set(aiModeReview)
-	}
-
-	target := rt.session.Source()
-	if w.source != target {
-		w.pendingAISessionID = id
-		w.pendingAIMode = w.aiViewMode.Peek()
-		w.pendingAIRun = false
-		w.setSource(target)
-	} else {
-		w.rebuildAINotes()
-		w.regroup()
-		w.filesSig.Set(slices.Clone(w.files))
-		for _, f := range w.files {
-			if f.diffState != nil {
-				w.populateAnnotations(f, f.diffState)
-				f.diffState.Refresh()
-			}
-		}
-	}
-	w.bumpAITick()
 }
 
 func (w *window) deleteAISession(id string) {
 	w.ensureAISessionsLoaded()
 	rt := w.aiSessions[id]
-	if rt == nil {
+	if rt == nil || rt.anyRunning() {
 		return
 	}
 	if rt.reviewJob.cancel != nil {
@@ -665,12 +636,19 @@ func (w *window) deleteAISession(id string) {
 	}
 	rt.reviewJob.running = false
 	rt.tourJob.running = false
-	if rt.filePath != "" {
-		_ = os.Remove(rt.filePath)
-	}
 	for _, lf := range rt.legacyFiles {
-		_ = os.Remove(lf)
+		if err := os.Remove(lf); err != nil && !os.IsNotExist(err) {
+			w.toast(w.tfPeek("ai.delete_failed", err))
+			return
+		}
 	}
+	if rt.filePath != "" {
+		if err := os.Remove(rt.filePath); err != nil && !os.IsNotExist(err) {
+			w.toast(w.tfPeek("ai.delete_failed", err))
+			return
+		}
+	}
+
 	var deletedSrc source
 	if rt.session != nil {
 		deletedSrc = rt.session.Source()
@@ -679,8 +657,11 @@ func (w *window) deleteAISession(id string) {
 
 	if w.activeAISessionID != nil && w.activeAISessionID.Peek() == id {
 		nextID := ""
-		if list := w.listAISessions(); len(list) > 0 {
-			nextID = list[0].session.ID
+		for _, candidate := range w.listAISessions() {
+			if candidate.session.Source() == deletedSrc && candidate.hasMode(w.aiViewMode.Peek()) {
+				nextID = candidate.session.ID
+				break
+			}
 		}
 		w.activeAISessionID.Set(nextID)
 	}
@@ -698,9 +679,28 @@ func (w *window) deleteAISession(id string) {
 	w.bumpAITick()
 }
 
-func (w *window) clearAllAISessions() {
+// 确认框的数量按审查和导览分别统计，执行时只处理当时列入的会话。
+func (w *window) clearableAISessions() (ids []string, count int) {
 	for _, rt := range w.listAISessions() {
-		w.deleteAISession(rt.session.ID)
+		if rt.anyRunning() {
+			continue
+		}
+		before := count
+		for mode := range 2 {
+			if rt.hasMode(mode) {
+				count++
+			}
+		}
+		if count > before {
+			ids = append(ids, rt.session.ID)
+		}
+	}
+	return ids, count
+}
+
+func (w *window) clearAISessions(ids []string) {
+	for _, id := range ids {
+		w.deleteAISession(id)
 	}
 }
 
@@ -708,77 +708,57 @@ func (w *window) openAIForSource(src source, mode int, autoRun bool) {
 	if src.kind == sourcePlan {
 		return
 	}
-	w.ensureAISessionsLoaded()
 	src = normalizeSource(src)
-	if curTab := w.tab.Peek(); curTab != 3 {
-		w.lastNonAITab = curTab
-	}
-	w.commitOpen.Set(false)
-	w.tab.Set(3)
-	w.sidebarShown.Set(true)
-	w.aiViewMode.Set(mode)
-
-	rt := w.findLatestSessionForSource(src, true)
-	if rt == nil {
-		rt = w.createAISession(src)
-	} else {
-		w.activeAISessionID.Set(rt.session.ID)
-	}
-
-	if w.source != src || (w.loadingSig != nil && w.loadingSig.Peek()) {
-		w.pendingAISessionID = rt.session.ID
-		w.pendingAIMode = mode
-		w.pendingAIRun = autoRun
-		if w.source != src {
-			w.setSource(src)
+	open := func() {
+		w.openSourceInWorkspace(src)
+		rt := w.preferredRecord(src, mode)
+		if rt == nil {
+			rt = w.createAISession(src)
 		}
-		w.bumpAITick()
+		w.showGitRecord(rt, mode)
+		if autoRun {
+			if w.loadingSig.Peek() {
+				w.pendingAISessionID = rt.session.ID
+				w.pendingAIMode = mode
+				w.pendingAIRun = true
+			} else if !rt.succeeded(mode) {
+				w.startRecord(rt, mode)
+			}
+		}
+	}
+	if src != w.source && w.hasDirtyFiles() {
+		w.unsavedAction = func() { w.applySource(src); open() }
+		w.unsavedDialog.Set(true)
 		return
 	}
-
-	if autoRun {
-		if mode == aiModeReview && rt.session.Review == nil && !rt.reviewJob.running {
-			w.runSessionReview(rt)
-		} else if mode == aiModeWalkthrough && rt.session.Walkthrough == nil && !rt.tourJob.running {
-			w.runSessionWalkthrough(rt)
-		}
-	}
-	w.bumpAITick()
+	open()
 }
 
 func (w *window) newAISessionForSource(src source, mode int, autoRun bool) {
 	if src.kind == sourcePlan {
 		return
 	}
-	w.ensureAISessionsLoaded()
-	src = normalizeSource(src)
-	if curTab := w.tab.Peek(); curTab != 3 {
-		w.lastNonAITab = curTab
-	}
-	w.commitOpen.Set(false)
-	w.tab.Set(3)
-	w.sidebarShown.Set(true)
-	w.aiViewMode.Set(mode)
-
-	rt := w.createAISession(src)
-	if w.source != src || (w.loadingSig != nil && w.loadingSig.Peek()) {
-		w.pendingAISessionID = rt.session.ID
-		w.pendingAIMode = mode
-		w.pendingAIRun = autoRun
-		if w.source != src {
-			w.setSource(src)
-		}
-		w.bumpAITick()
+	if normalizeSource(src) != w.source {
+		w.openAIForSource(src, mode, autoRun)
 		return
 	}
-	if autoRun {
-		if mode == aiModeReview {
-			w.runSessionReview(rt)
-		} else {
-			w.runSessionWalkthrough(rt)
-		}
+	rt := w.preferredRecord(src, mode)
+	if rt == nil {
+		rt = w.createAISession(src)
 	}
-	w.bumpAITick()
+	if autoRun {
+		w.startRecord(rt, mode)
+	} else {
+		w.showGitRecord(rt, mode)
+	}
+}
+
+func (w *window) startRecord(rt *aiSessionRuntime, mode int) {
+	if mode == aiModeReview {
+		w.runSessionReview(rt)
+	} else {
+		w.runSessionWalkthrough(rt)
+	}
 }
 
 func (w *window) sessionStaleStatus(rt *aiSessionRuntime) (headChanged bool, changedFiles int) {
@@ -792,18 +772,14 @@ func (w *window) sessionStaleStatus(rt *aiSessionRuntime) (headChanged bool, cha
 		}
 	}
 	if len(sess.Fingerprints) > 0 && w.source == sess.Source() {
-		seen := map[string]bool{}
-		for _, f := range w.files {
-			if f.Directory {
-				continue
-			}
-			seen[f.Path] = true
-			if fp, ok := sess.Fingerprints[f.Path]; !ok || fp != f.Fingerprint {
+		current := analysisFingerprints(w.files)
+		for path, fp := range sess.Fingerprints {
+			if value, ok := current[path]; !ok || value != fp {
 				changedFiles++
 			}
 		}
-		for p := range sess.Fingerprints {
-			if !seen[p] {
+		for path := range current {
+			if _, ok := sess.Fingerprints[path]; !ok {
 				changedFiles++
 			}
 		}
@@ -811,21 +787,73 @@ func (w *window) sessionStaleStatus(rt *aiSessionRuntime) (headChanged bool, cha
 	return headChanged, changedFiles
 }
 
+// 关闭时只合并本窗口实际产生的变化。其他窗口可能已更新或删除同一份历史。
+func (w *window) saveClosingRecord(rt *aiSessionRuntime, scrollChanged, cancelReview, cancelTour bool) {
+	data, err := os.ReadFile(rt.filePath)
+	if os.IsNotExist(err) {
+		return
+	}
+	var saved AISession
+	if err == nil {
+		err = json.Unmarshal(data, &saved)
+	}
+	if err == nil {
+		changed := false
+		if scrollChanged && saved.UpdatedAt.Equal(rt.session.UpdatedAt) && saved.Review != nil {
+			saved.ReviewScrollY = w.aiReviewScroll.Y()
+			changed = true
+		}
+		for mode, cancel := range [2]bool{cancelReview, cancelTour} {
+			if cancel && saved.Status[mode] == "running" && saved.StartedAt[mode].Equal(rt.session.StartedAt[mode]) {
+				saved.Status[mode] = "cancelled"
+				if mode == aiModeReview {
+					saved.ReviewError = rt.reviewJob.err
+				} else {
+					saved.TourError = rt.tourJob.err
+				}
+				changed = true
+			}
+		}
+		if changed {
+			saved.UpdatedAt = time.Now()
+			err = writeAnalysisRecord(rt.filePath, &saved)
+		}
+	}
+	if err != nil {
+		rt.saveErr = w.tfPeek("ai.save_failed", err)
+		w.toast(rt.saveErr)
+	}
+}
+
 func (w *window) cancelAllAIJobs() {
+	var reading *aiSessionRuntime
+	if w.tab.Peek() != 3 && w.gitAnalysisPane.Peek() == 1 && w.aiReviewScroll != nil {
+		reading = w.aiSessions[w.activeAISessionID.Peek()]
+	}
 	for _, rt := range w.aiSessions {
 		if rt == nil {
 			continue
 		}
-		if rt.reviewJob.cancel != nil {
-			rt.reviewJob.cancel()
-			rt.reviewJob.cancel = nil
+		cancelReview, cancelTour := rt.reviewJob.running, rt.tourJob.running
+		for _, job := range []*aiJobState{&rt.fixJob, &rt.reviewJob, &rt.tourJob} {
+			if job.cancel != nil {
+				job.cancel()
+				job.cancel = nil
+			}
+			job.running = false
 		}
-		if rt.tourJob.cancel != nil {
-			rt.tourJob.cancel()
-			rt.tourJob.cancel = nil
+		if cancelReview {
+			rt.session.Status[aiModeReview] = "cancelled"
+			rt.reviewJob.err = w.tPeek("ai.cancelled")
 		}
-		rt.reviewJob.running = false
-		rt.tourJob.running = false
+		if cancelTour {
+			rt.session.Status[aiModeWalkthrough] = "cancelled"
+			rt.tourJob.err = w.tPeek("ai.cancelled")
+		}
+		scrollChanged := rt == reading && rt.session.Review != nil && w.aiReviewScroll.Y() != rt.session.ReviewScrollY
+		if scrollChanged || cancelReview || cancelTour {
+			w.saveClosingRecord(rt, scrollChanged, cancelReview, cancelTour)
+		}
 	}
 	if w.askAICancel != nil {
 		w.askAICancel()

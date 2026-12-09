@@ -126,10 +126,10 @@ func (w *window) commentCard(cm *comment, f *fileState) {
 	cm.ensureSignals()
 	c := ui.Current()
 	pal := paletteFor(c.Theme())
-	ui.Column().Style(s.Padding(10, 12), s.Gap(6), s.Radius(8),
+	ui.Column().Style(s.Padding(10, 12), s.Gap(6), s.Radius(radiusMd),
 		s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-			ui.Text(cm.label()).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted), s.Grow(1))
+			ui.Text(cm.label()).Style(s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted), s.Grow(1))
 			if w.source.kind == sourcePull {
 				ui.PrimaryButton(w.t("pr.add_to_review")).Disabled(cm.posting).OnClick(func() {
 					cm.text = cm.textSig.Peek()
@@ -197,7 +197,7 @@ func (w *window) commentCard(cm *comment, f *fileState) {
 			}
 		})
 		ui.Show(func() bool { return cm.postErr.Get() != "" }, func() {
-			ui.Text(cm.postErr).Style(s.FontSize(11), s.TextColor(pal.delText))
+			ui.Text(cm.postErr).Style(s.FontSize(fontSmall), s.TextColor(pal.delText))
 		}, nil)
 	})
 }
@@ -240,25 +240,25 @@ func parseSuggestionBlocks(body string) []commentSegment {
 func (w *window) renderCommentBody(pal *palette, body string, onApply func(suggestion string)) {
 	segs := parseSuggestionBlocks(body)
 	if len(segs) == 0 {
-		ui.Text(body).Style(s.FontSize(12))
+		ui.Text(body).Style(s.FontSize(fontBody))
 		return
 	}
 	ui.Column().Style(s.Gap(6), s.Width(s.Fill)).Children(func() {
 		for _, seg := range segs {
 			sg := seg
 			if !sg.IsSuggestion {
-				ui.Text(sg.Text).Style(s.FontSize(12))
+				ui.Text(sg.Text).Style(s.FontSize(fontBody))
 				continue
 			}
-			ui.Column().Style(s.Width(s.Fill), s.Radius(6), s.BorderWidth(1), s.BorderColor(pal.addBar.Alpha(0.45)),
+			ui.Column().Style(s.Width(s.Fill), s.Radius(radiusSm), s.BorderWidth(1), s.BorderColor(pal.addBar.Alpha(0.45)),
 				s.Background(pal.addBg), s.Padding(6, 8), s.Gap(4)).Children(func() {
 				ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-					ui.Text(w.t("comment.suggested_change")).Style(s.FontSize(10), s.FontWeight(s.Bold), s.TextColor(pal.addText), s.Grow(1))
+					ui.Text(w.t("comment.suggested_change")).Style(s.FontSize(fontMicro), s.FontWeight(s.Bold), s.TextColor(pal.addText), s.Grow(1))
 					if onApply != nil {
 						ui.Button(w.t("comment.apply_suggestion")).OnClick(func() { onApply(sg.Text) })
 					}
 				})
-				ui.Text(sg.Text).Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(pal.addText))
+				ui.Text(sg.Text).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(pal.addText))
 			})
 		}
 	})

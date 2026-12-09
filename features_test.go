@@ -158,13 +158,11 @@ func TestWalkthroughUI(t *testing.T) {
 	w, tt := newTestWindow(t, testRepo(t))
 	rt := w.createAISession(w.source)
 	rt.session.Walkthrough, _ = runWalkthroughAgent(context.Background(), agent.Agent{Name: "claude", Label: "Claude Code"}, agent.Request{}, nil)
-	w.tab.Set(3)
-	w.aiViewMode.Set(aiModeWalkthrough)
-	w.aiSidebarTab.Set(1)
+	w.openHistoryRecord(rt, aiModeWalkthrough)
 	w.bumpAITick()
 	tt.Frame()
 
-	if !tt.HasText("REVIEW FOCUS") || !tt.HasText("Update greet()") || !tt.HasText("CRITICAL") || !tt.HasText("Add New()") {
+	if !tt.HasText("Update greet()") || !tt.HasText("CRITICAL") || !tt.HasText("Add New()") {
 		t.Fatalf("walkthrough UI missing step 1 elements: %q", tt.Texts())
 	}
 	w.stepWalkthrough(1)
@@ -192,8 +190,7 @@ func TestDiffViewNotBlankAfterViewSwitch(t *testing.T) {
 			{ID: "s2", Section: "Tests", Title: "Add New()", Narrative: "Adds helper.", Files: []string{"src/new.go"}},
 		},
 	}
-	w.tab.Set(3)
-	w.aiViewMode.Set(aiModeWalkthrough)
+	w.openHistoryRecord(rt, aiModeWalkthrough)
 	w.bumpAITick()
 	tt.Frame()
 	w.stepWalkthrough(1)
@@ -231,7 +228,10 @@ func TestRenderWalkthroughScreenshots(t *testing.T) {
 	prev := cfg.Get().DiffStyle
 	cfg.Update(func(s *Settings) { s.DiffStyle = "split" })
 	t.Cleanup(func() { cfg.Update(func(s *Settings) { s.DiffStyle = prev }) })
-	outDir := "/Users/zhangjinhu/.gemini/antigravity/brain/707a547a-a65c-493e-b4c7-43a2a024a7dd/scratch"
+	outDir := os.Getenv("GODIFF_RENDER_PREVIEW_DIR")
+	if outDir == "" {
+		outDir = t.TempDir()
+	}
 	os.MkdirAll(outDir, 0o755)
 
 	render := func(name string, dark bool) {
@@ -262,8 +262,7 @@ func TestRenderWalkthroughScreenshots(t *testing.T) {
 		}
 		rt.session.Reviewed["s1"] = true
 		rt.session.ActiveStep = 1
-		w.tab.Set(3)
-		w.aiViewMode.Set(aiModeWalkthrough)
+		w.openHistoryRecord(rt, aiModeWalkthrough)
 		w.bumpAITick()
 		tt.Frame()
 
@@ -416,8 +415,7 @@ func TestWalkthroughRunningProgressAndTimer(t *testing.T) {
 	rt.tourJob.progress = "Connected (MiniMax-M3)…"
 	rt.tourJob.steps = []string{"Starting Claude Code…", "Connected (MiniMax-M3)…"}
 	rt.tourJob.started = time.Now().Add(-5 * time.Second)
-	w.tab.Set(3)
-	w.aiViewMode.Set(aiModeWalkthrough)
+	w.openHistoryRecord(rt, aiModeWalkthrough)
 	w.bumpAITick()
 	tt.Frame()
 	if !tt.HasText("Connected (MiniMax-M3)…") {
@@ -466,6 +464,14 @@ func TestFileNotesForceLoadAndWorkingTreeButton(t *testing.T) {
 			FileNotes: []agent.FileNote{{Path: f.Path, Text: "Important invariant check", Critical: true}},
 		}},
 	}
+	if rt.session.Fingerprints == nil {
+		rt.session.Fingerprints = map[string]string{}
+		for _, f := range w.files {
+			if !f.Directory {
+				rt.session.Fingerprints[f.Path] = f.Fingerprint
+			}
+		}
+	}
 	w.rebuildAINotes()
 	w.bumpAITick()
 	tt.Frame()
@@ -511,8 +517,7 @@ func TestCleanWorktreeWalkthroughAndQuickActions(t *testing.T) {
 		tt.Frame()
 		time.Sleep(10 * time.Millisecond)
 	}
-	w.switchToAI()
-	w.aiViewMode.Set(aiModeWalkthrough)
+	w.openAIForSource(w.source, aiModeWalkthrough, false)
 	tt.Frame()
 
 	if !tt.HasText("History Commits…") {
@@ -854,7 +859,10 @@ func TestRenderAllViewsAudit(t *testing.T) {
 	if os.Getenv("GODIFF_RENDER_PREVIEW") == "" {
 		t.Skip("set GODIFF_RENDER_PREVIEW=1 to render audit screenshots")
 	}
-	outDir := "/Users/zhangjinhu/.gemini/antigravity/brain/707a547a-a65c-493e-b4c7-43a2a024a7dd/scratch"
+	outDir := os.Getenv("GODIFF_RENDER_PREVIEW_DIR")
+	if outDir == "" {
+		outDir = t.TempDir()
+	}
 	_ = os.MkdirAll(outDir, 0o755)
 	save := func(name string, view func(), width, height int) {
 		t.Helper()
@@ -944,7 +952,6 @@ func TestRenderAllViewsAudit(t *testing.T) {
 	save("audit-git-filter-zh.png", w.view, 1280, 820)
 	w.setGitLogFilter("")
 	w.switchToAI()
-	w.aiSidebarTab.Set(0)
 	save("audit-walkthrough-zh.png", w.view, 1280, 820)
 	rt1 := w.createAISession(source{kind: sourceWorkingTree})
 	rt1.session.Review = &agent.Analysis{
@@ -1030,9 +1037,9 @@ func TestRenderAllViewsAudit(t *testing.T) {
 	st.Language = "zh-CN"
 	w.settings = st
 	w.settingsSig.Set(st)
-	w.clearAllAISessions()
-	w.switchToAI()
-	w.aiViewMode.Set(aiModeWalkthrough)
+	ids, _ := w.clearableAISessions()
+	w.clearAISessions(ids)
+	w.openAIForSource(w.source, aiModeWalkthrough, false)
 	save("audit-walkthrough-empty-zh.png", w.view, 1280, 820)
 
 	// 8. AI Studio Walkthrough Active State (Chinese)
@@ -1089,6 +1096,14 @@ func TestStaleWorktreeSessionReadableInStudioButIsolatedFromLiveDiff(t *testing.
 
 	// 1. Live Diff in Changes tab must NOT attach stale worktree AI notes.
 	w.switchToFiles()
+	if rt.session.Fingerprints == nil {
+		rt.session.Fingerprints = map[string]string{}
+		for _, f := range w.files {
+			if !f.Directory {
+				rt.session.Fingerprints[f.Path] = f.Fingerprint
+			}
+		}
+	}
 	w.rebuildAINotes()
 	tt.Frame()
 	if len(w.notes) != 0 {
@@ -1096,10 +1111,9 @@ func TestStaleWorktreeSessionReadableInStudioButIsolatedFromLiveDiff(t *testing.
 	}
 
 	// 2. Selecting the historical session in AI Studio must stay in tab=3 and remain readable with stale notice.
-	w.selectAISession(rt.session.ID)
-	w.aiViewMode.Set(aiModeWalkthrough)
+	w.openHistoryRecord(rt, aiModeWalkthrough)
 	tt.Frame()
-	if w.tab.Peek() != 3 || !tt.HasText("Historical Step") {
+	if w.tab.Peek() != 0 || !tt.HasText("Historical Step") {
 		t.Fatalf("expected historical session to remain readable in AI Studio, tab=%d texts=%q", w.tab.Peek(), tt.Texts())
 	}
 	if !tt.HasText("Repository HEAD moved since this snapshot. Showing saved history.") {
@@ -1148,12 +1162,12 @@ func TestNavigationAndShortcutsConsistency(t *testing.T) {
 	}
 
 	w.toggleWalkthrough()
-	if w.tab.Peek() != 3 || w.aiViewMode.Peek() != aiModeWalkthrough {
+	if w.tab.Peek() == 3 || w.gitAnalysisPane.Peek() != 2 || w.aiViewMode.Peek() != aiModeWalkthrough {
 		t.Fatalf("toggleWalkthrough should open AI Studio in Walkthrough mode, got tab=%d mode=%d", w.tab.Peek(), w.aiViewMode.Peek())
 	}
 	w.toggleWalkthrough()
-	if w.tab.Peek() != 2 {
-		t.Fatalf("second toggleWalkthrough should return to lastNonAITab (2), got tab=%d", w.tab.Peek())
+	if w.gitAnalysisPane.Peek() != 0 {
+		t.Fatalf("second toggleWalkthrough should return to the diff, got pane=%d", w.gitAnalysisPane.Peek())
 	}
 
 	// '?' shortcut should open helpOpen cleanly (previously broken by duplicate registration), and Escape closes it.
@@ -1207,7 +1221,7 @@ func TestChineseI18nCoverage(t *testing.T) {
 
 	w.helpOpen.Set(true)
 	tt.Frame()
-	for _, want := range []string{"快捷键一览", "导航", "Diff 与搜索", "AI 与设置"} {
+	for _, want := range []string{"快捷键一览", "导航", "Diff 与搜索", "代码审查"} {
 		if !tt.HasText(want) {
 			t.Errorf("expected Chinese UI text %q in shortcuts dialog", want)
 		}
@@ -1263,15 +1277,16 @@ func TestMultiCommitSelectionAndAIWalkthroughScope(t *testing.T) {
 	}
 
 	w.switchToGit()
-	w.gitCheckedCommits[commits[0].Hash] = true
-	w.gitCheckedCommits[commits[1].Hash] = true
-	w.gitCheckedTick.Update(func(n int) int { return n + 1 })
 	tt.Frame()
-	if !strings.Contains(strings.Join(tt.Texts(), "\n"), "2 selected") {
-		t.Fatalf("expected multi-commit selection bar '2 selected', got: %q", tt.Texts())
+	for _, cm := range commits[:2] {
+		if err := tt.Click(w.tfPeek("sidebar.select_commit", cm.Short)); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
 	}
-
-	w.openCommitsSource([]string{commits[0].Hash, commits[1].Hash}, 0)
+	if w.source.kind != sourceCommits || len(w.gitCheckedCommits) != 2 {
+		t.Fatalf("checkboxes did not open combined diff: %+v", w.source)
+	}
 	deadline = time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		tt.Frame()
@@ -1289,10 +1304,9 @@ func TestMultiCommitSelectionAndAIWalkthroughScope(t *testing.T) {
 	w.switchToAI()
 	tt.Frame()
 	aiTexts := strings.Join(tt.Texts(), "\n")
-	if !strings.Contains(aiTexts, "Sessions") || !strings.Contains(aiTexts, "Outline") || !strings.Contains(aiTexts, "Change…") {
-		t.Fatalf("expected AI Studio sidebar tabs and unified Change… scope control, got: %q", aiTexts)
+	if !strings.Contains(aiTexts, "Analysis history") || strings.Contains(aiTexts, "Change…") || strings.Contains(aiTexts, "Outline") {
+		t.Fatalf("history must only provide record lookup and management, got: %q", aiTexts)
 	}
-	w.aiSidebarTab.Set(1)
 	tt.Frame()
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Fatalf("untracked reads in AI Studio outline tab: %v", u)
@@ -1325,16 +1339,22 @@ func TestTabSwitchingPreservesGitAndWalkthroughSessions(t *testing.T) {
 		t.Fatalf("expected Git tab to restore commit %s, got %+v", c0.Hash, w.sourceSig.Peek())
 	}
 
-	// 2. Open AI Studio on commit -> switch to Changes -> switch back to AI Studio -> must restore active session commit!
+	// 分析历史不改变当前浏览范围，返回恢复进入历史时的视图。
 	w.openAIForSource(source{kind: sourceCommit, ref: c0.Hash}, aiModeWalkthrough, false)
 	tt.Frame()
 	w.switchToFiles()
 	tt.Frame()
+	before := w.source
 	w.switchToAI()
 	tt.Frame()
-	if w.sourceSig.Peek().kind != sourceCommit || w.sourceSig.Peek().ref != c0.Hash {
-		t.Fatalf("expected AI Studio to restore commit %s, got %+v", c0.Hash, w.sourceSig.Peek())
+	if w.source != before {
+		t.Fatalf("history changed the browsing scope: %+v", w.source)
 	}
+	w.returnFromHistory()
+	if w.tab.Peek() != 0 || w.source != before {
+		t.Fatal("history did not restore the previous view")
+	}
+
 }
 
 func TestAIHistorySaveListRestoreAndDelete(t *testing.T) {
@@ -1399,14 +1419,14 @@ func TestAIHistorySaveListRestoreAndDelete(t *testing.T) {
 
 	w.selectAISession(rt1.session.ID)
 	tt.Frame()
-	if w.tab.Peek() != 3 || w.aiViewMode.Peek() != aiModeReview || w.sourceSig.Peek() != revSrc {
+	if w.tab.Peek() != 1 || w.aiViewMode.Peek() != aiModeReview || w.sourceSig.Peek() != revSrc {
 		t.Fatalf("expected review session select to stay in tab=3, mode=review, src=%+v; got tab=%d mode=%d src=%+v",
 			revSrc, w.tab.Peek(), w.aiViewMode.Peek(), w.sourceSig.Peek())
 	}
 
 	w.selectAISession(rt2.session.ID)
 	tt.Frame()
-	if w.tab.Peek() != 3 || w.aiViewMode.Peek() != aiModeWalkthrough || w.sourceSig.Peek() != wtSrc {
+	if w.tab.Peek() != 1 || w.aiViewMode.Peek() != aiModeWalkthrough || w.sourceSig.Peek() != wtSrc {
 		t.Fatalf("expected walkthrough session select to stay in tab=3, mode=walkthrough, src=%+v; got tab=%d mode=%d src=%+v",
 			wtSrc, w.tab.Peek(), w.aiViewMode.Peek(), w.sourceSig.Peek())
 	}
@@ -1505,20 +1525,30 @@ func TestAIReviewFormattingCopyAndGroupHeader(t *testing.T) {
 	}
 
 	// Render AI Review in AI Studio and verify Copy for AI button + group header viewed count + full note text
-	w.switchToAI()
-	w.aiViewMode.Set(aiModeReview)
+	w.openHistoryRecord(rt, aiModeReview)
 	w.regroup()
 	w.bumpAITick()
 	tt.Frame()
 
 	texts := strings.Join(tt.Texts(), "\n")
-	for _, want := range []string{"复制给 AI", "已阅 0/1", "AI 审查会话", "共 1 条会话", "清空全部", "刚刚"} {
+	for _, want := range []string{"报告选项", "AI 审查会话", "时间未知"} {
 		if !strings.Contains(texts, want) {
 			t.Fatalf("expected %q in AI Review UI, got:\n%s", want, texts)
 		}
 	}
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Fatalf("untracked reads in AI Review UI: %v", u)
+	}
+
+	tt.SetSystemMenus(true)
+	if err := tt.Click("报告选项"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("复制给 AI"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(tt.Clipboard(), "main.go:5") {
+		t.Fatal("复制操作未包含报告中的位置")
 	}
 
 	// Verify creating a second session on the same scope preserves the first (atomic save + no overwrite)
@@ -1538,14 +1568,19 @@ func TestPinnedDiffAIBarNoteNavigationAndFileStaleness(t *testing.T) {
 	// 1. Before any review, Changes tab must show quick AI Review & AI Walkthrough bar
 	tt.Frame()
 	texts := strings.Join(tt.Texts(), "\n")
-	if !strings.Contains(texts, "Review with AI") || !strings.Contains(texts, "Walkthrough") {
+	if !strings.Contains(texts, "AI Review") || !strings.Contains(texts, "Walkthrough") {
 		t.Fatalf("expected quick AI bar in Changes tab, got:\n%s", texts)
 	}
 
 	// 2. Add a session with 2 notes + stale fingerprint for main.go
 	rt := w.createAISession(w.source)
 	rt.session.HeadHash = w.repo.HeadHash()
-	rt.session.Fingerprints = map[string]string{"main.go": "stale-fp"}
+	rt.session.Fingerprints = map[string]string{}
+	for _, f := range w.files {
+		if !f.Directory {
+			rt.session.Fingerprints[f.Path] = f.Fingerprint
+		}
+	}
 	rt.session.Review = &agent.Analysis{
 		Agent:          "codex",
 		OverallSummary: "Two notes summary",
@@ -1560,6 +1595,14 @@ func TestPinnedDiffAIBarNoteNavigationAndFileStaleness(t *testing.T) {
 		}},
 	}
 	w.saveAISession(rt)
+	if rt.session.Fingerprints == nil {
+		rt.session.Fingerprints = map[string]string{}
+		for _, f := range w.files {
+			if !f.Directory {
+				rt.session.Fingerprints[f.Path] = f.Fingerprint
+			}
+		}
+	}
 	w.rebuildAINotes()
 	w.regroup()
 	for _, f := range w.files {
@@ -1571,37 +1614,35 @@ func TestPinnedDiffAIBarNoteNavigationAndFileStaleness(t *testing.T) {
 	w.bumpAITick()
 	tt.Frame()
 
-	// Verify initial noteSelSig is -1 and first nextNote(1) lands on index 0 (First note)
-	if w.noteSelSig.Peek() != -1 {
-		t.Fatalf("expected initial noteSelSig=-1, got %d", w.noteSelSig.Peek())
-	}
-	w.nextNote(1)
-	tt.Frame()
-	if w.noteSelSig.Peek() != 0 {
-		t.Fatalf("expected first nextNote(1) to land on 0, got %d", w.noteSelSig.Peek())
-	}
-	w.nextNote(1)
-	tt.Frame()
-	if w.noteSelSig.Peek() != 1 {
-		t.Fatalf("expected second nextNote(1) to land on 1, got %d", w.noteSelSig.Peek())
-	}
-	w.nextNote(-1)
-	tt.Frame()
-	if w.noteSelSig.Peek() != 0 {
-		t.Fatalf("expected nextNote(-1) to return to 0, got %d", w.noteSelSig.Peek())
+	// 差异页与报告按同一顺序阅读，关键问题排在前面。
+	for _, want := range []struct {
+		dir, position int
+		path          string
+	}{{1, 1, "src/new.go"}, {1, 2, "main.go"}, {-1, 1, "src/new.go"}} {
+		w.nextNote(want.dir)
+		tt.Frame()
+		if rt.session.SelectedFinding != want.position || w.files[w.currentFile.Peek()].Path != want.path {
+			t.Fatalf("unexpected finding %d in %s", rt.session.SelectedFinding, w.files[w.currentFile.Peek()].Path)
+		}
 	}
 
-	// Verify single-file staleness detection & pinned bar counter/stale pill
-	if !w.fileChangedSinceReview("main.go") {
-		t.Fatalf("expected main.go to be flagged as modified since review")
+	// 文件变化后保留报告，但不再把旧批注定位到新代码。
+	rt.session.Fingerprints["main.go"] = "stale-fp"
+	delete(rt.session.Fingerprints, "src/new.go")
+	w.refreshRecordAnnotations()
+	tt.Frame()
+	if !w.fileChangedSinceReview("main.go") || !w.fileChangedSinceReview("src/new.go") {
+		t.Fatal("stale file was not detected")
 	}
-	if !w.fileChangedSinceReview("src/new.go") {
-		t.Fatalf("expected unrecorded src/new.go to be flagged as modified since review")
+	if len(w.notes) != 0 {
+		t.Fatalf("stale notes remained navigable: %d", len(w.notes))
 	}
-	barTexts := strings.Join(tt.Texts(), "\n")
-	if !strings.Contains(barTexts, "1/2") || !strings.Contains(barTexts, "modified since review") || !strings.Contains(barTexts, "File modified") {
-		t.Fatalf("expected note counter, modified-since-review pill, and File modified badge, got:\n%s", barTexts)
+	w.openHistoryRecord(rt, aiModeReview)
+	tt.Frame()
+	if !tt.HasText("Two notes summary") {
+		t.Fatal("stale report is no longer readable")
 	}
+
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Fatalf("untracked reads in pinned Diff AI bar / minimap: %v", u)
 	}
@@ -1675,8 +1716,7 @@ func TestAIReviewConsistencyViewedAndFixUI(t *testing.T) {
 	}
 
 	// 3. Render AI Review tab and verify all findings (including FileNotes), filter pills, AI Fix button, and group viewed controls.
-	w.switchToAI()
-	w.aiViewMode.Set(aiModeReview)
+	w.openHistoryRecord(rt, aiModeReview)
 	w.regroup()
 	w.bumpAITick()
 	tt.Frame()
@@ -1691,33 +1731,24 @@ func TestAIReviewConsistencyViewedAndFixUI(t *testing.T) {
 		"Critical file-level issue",
 		"Optional file note",
 		"AI 修复关键问题 (3)",
-		"本组全部已阅",
-		"已阅 0/1",
-		"回到总览",
-		"0/4",
-		"快速跳转到问题…",
 	} {
 		if !strings.Contains(texts, want) {
 			t.Fatalf("expected %q in AI Review UI, got:\n%s", want, texts)
 		}
 	}
 
-	// 3b. Stepping with nextNote in AI Studio Review updates the pinned navigator without rebuilding the ScrollView.
+	if tt.HasText("快速跳转到问题…") || tt.HasText("回到总览") {
+		t.Fatal("报告页仍包含差异导航")
+	}
 	w.nextNote(1)
 	tt.Frame()
-	if got := w.aiFindingSelSig.Peek(); got != 1 {
-		t.Fatalf("expected aiFindingSelSig = 1 after nextNote(1), got %d", got)
-	}
-	steppedTexts := strings.Join(tt.Texts(), "\n")
-	if !strings.Contains(steppedTexts, "1/4") {
-		t.Fatalf("expected pinned navigator counter 1/4 after step, got:\n%s", steppedTexts)
-	}
-	w.scrollAIReviewToTop()
-	tt.Frame()
-	if got := w.aiFindingSelSig.Peek(); got != 0 {
-		t.Fatalf("expected aiFindingSelSig = 0 after scrollAIReviewToTop, got %d", got)
+	if w.gitAnalysisPane.Peek() != 1 || rt.session.SelectedFinding != 0 {
+		t.Fatal("报告页的批注快捷键意外切换了视图")
 	}
 
+	// 分组已阅属于差异视图，报告页只展示结论与问题。
+	w.gitAnalysisPane.Set(0)
+	tt.Frame()
 	// 4. Batch group viewed toggles all files in group 0 to viewed and back.
 	var g0Members []int
 	for i, f := range w.files {
@@ -1734,6 +1765,7 @@ func TestAIReviewConsistencyViewedAndFixUI(t *testing.T) {
 	w.setGroupViewed(g0Members, false)
 	tt.Frame()
 
+	w.showGitRecord(rt, aiModeReview)
 	// 5. Populating fixResult renders the AI Fix completion card cleanly.
 	rt.fixResult = &agent.FixResult{
 		Summary:      "已核实并修复 3 个关键问题。",

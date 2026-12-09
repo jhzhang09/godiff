@@ -44,6 +44,24 @@ func fuzzyMatch(text, query string) bool {
 	return i >= len(query)
 }
 
+// fileFiltersActive reports whether a file filter or a find query hides
+// files, so that empty states can offer a way out.
+func (w *window) fileFiltersActive() bool {
+	if strings.TrimSpace(w.filter.Get()) != "" {
+		return true
+	}
+	return w.finding != nil && w.finding.Get() && strings.TrimSpace(w.query.Get()) != ""
+}
+
+// clearFileFilters drops the file filter and the find query.
+func (w *window) clearFileFilters() {
+	w.filter.Set("")
+	w.query.Set("")
+	if w.finding != nil {
+		w.finding.Set(false)
+	}
+}
+
 func (w *window) fileVisible(i int) bool {
 	files := w.files
 	if i < 0 || i >= len(files) {
@@ -263,11 +281,17 @@ func (w *window) fileTree(pal *palette) {
 		}
 		return fmt.Sprintf("%d", n)
 	}, nil)
-	filterEl := ui.TextInput(w.filter).Placeholder(func() string { return w.t("sidebar.filter_files") }).Label("Filter files")
+	filterEl := ui.TextInput(w.filter).Placeholder(func() string { return w.t("sidebar.filter_files") }).Label(func() string { return w.t("sidebar.filter_files") })
+	// 切换页面后，等筛选框挂载并进入布局再聚焦。
+	ui.Watch(w.filterFocusRequested.Get, func(requested, _ bool) {
+		if requested {
+			filterEl.AutoFocus()
+			w.filterFocusRequested.Set(false)
+		}
+	})
 	ui.Box().Style(s.Padding(0, 10, 6)).Children(func() {
 		filterEl.Style(s.Width(s.Fill))
 	})
-	ui.Shortcut(ui.Cmd, ui.KeyP, func() { filterEl.Focus() })
 	w.groupControl(pal)
 
 	rows := ui.NewMemoFunc(func() []treeRow {
@@ -284,8 +308,16 @@ func (w *window) fileTree(pal *palette) {
 	}, nil)
 
 	ui.Show(func() bool { return len(rows.Get()) == 0 }, func() {
-		ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(16)).Children(func() {
-			ui.Text(func() string { return w.t("sidebar.no_files") }).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+		ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Gap(8)).Children(func() {
+			ui.Text(func() string {
+				if w.fileFiltersActive() {
+					return w.t("sidebar.no_matches")
+				}
+				return w.t("sidebar.no_files")
+			}).Style(s.FontSize(fontBody), s.TextColor(s.Palette.TextMuted))
+			ui.Show(w.fileFiltersActive, func() {
+				ui.Button(w.t("sidebar.clear_filters")).OnClick(w.clearFileFilters)
+			}, nil)
 		})
 	}, func() {
 		ui.List(rows, func(r treeRow) string { return r.key }, func(r treeRow, lr ui.ListRow) {
@@ -306,7 +338,7 @@ func (w *window) fileTree(pal *palette) {
 			ui.Row().Style(
 				s.Padding(5, 8, 5, indent),
 				s.Gap(6),
-				s.Radius(9),
+				s.Radius(radiusMd),
 				s.Align(s.Stretch),
 				s.Background(func() s.Color {
 					if lr.Selected() {
@@ -332,9 +364,9 @@ func (w *window) fileTree(pal *palette) {
 						ic = iconChevronRight
 					}
 					ui.Icon(ic).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true), s.AlignSelf(s.Center))
-					ui.Text(r.name).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.Shrink(1), s.AlignSelf(s.Center))
+					ui.Text(r.name).Style(s.FontSize(fontBody), s.FontWeight(s.Semibold), s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.Shrink(1), s.AlignSelf(s.Center))
 					if r.dirCount > 0 {
-						ui.Textf("%d", r.dirCount).Style(s.FontSize(10), s.Padding(1, 5), s.Radius(6),
+						ui.Textf("%d", r.dirCount).Style(s.FontSize(fontMicro), s.Padding(1, 5), s.Radius(radiusSm),
 							s.Background(pal.pill), s.TextColor(s.Palette.TextMuted), s.NoShrink(true), s.AlignSelf(s.Center))
 					}
 					return
@@ -354,7 +386,7 @@ func (w *window) fileTree(pal *palette) {
 						}
 						return r.name
 					}).Style(
-						s.FontSize(12),
+						s.FontSize(fontBody),
 						s.SingleLine(true),
 						s.Grow(1),
 						s.MinWidth(0),
@@ -373,10 +405,10 @@ func (w *window) fileTree(pal *palette) {
 						}),
 					)
 					if w.fileHasAINote(f.Path) {
-						ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(s.Palette.Accent))
+						ui.Box().Style(s.Width(6), s.Height(6), s.Radius(radiusXs), s.Background(s.Palette.Accent))
 					}
 					if w.isViewed(f.File) {
-						ui.Text("✓").Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(pal.viewed))
+						ui.Text("✓").Style(s.FontSize(fontSmall), s.FontWeight(s.Bold), s.TextColor(pal.viewed))
 					}
 					if r.status != 0 {
 						sc := pal.muted
@@ -388,17 +420,17 @@ func (w *window) fileTree(pal *palette) {
 						case diff.Renamed:
 							sc = pal.ref
 						}
-						ui.Text(string(r.status)).Style(s.Font(w.codeFont()), s.FontSize(10), s.FontWeight(s.Semibold), s.TextColor(sc))
+						ui.Text(statusLetter(r.status)).Style(s.Font(w.codeFont()), s.FontSize(fontMicro), s.FontWeight(s.Semibold), s.TextColor(sc))
 					}
 					if r.addition > 0 {
-						ui.Textf("+%d", r.addition).Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(pal.addText))
+						ui.Textf("+%d", r.addition).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(pal.addText))
 					}
 					if r.deletion > 0 {
-						ui.Textf("−%d", r.deletion).Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(pal.delText))
+						ui.Textf("−%d", r.deletion).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(pal.delText))
 					}
 				})
 			})
-		}).Select(w.treeSel).Label("Changed files").Style(s.Grow(1), s.Padding(0, 10, 0, 6))
+		}).Select(w.treeSel).Label(func() string { return w.t("sidebar.changed_files_label") }).Style(s.Grow(1), s.Padding(0, 10, 0, 6))
 	})
 
 	// Footer: category breakdown + viewed progress bar + Commit button
@@ -449,12 +481,12 @@ func (w *window) sidebarFooter(pal *palette) {
 							return
 						}
 						ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-							ui.Text(label).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Grow(1))
+							ui.Text(label).Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted), s.Grow(1))
 							if a > 0 {
-								ui.Textf("+%d", a).Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(pal.addText))
+								ui.Textf("+%d", a).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(pal.addText))
 							}
 							if d > 0 {
-								ui.Textf("−%d", d).Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(pal.delText))
+								ui.Textf("−%d", d).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(pal.delText))
 							}
 						})
 					}
@@ -464,12 +496,12 @@ func (w *window) sidebarFooter(pal *palette) {
 				})
 			}
 			ui.Row().Style(s.Padding(6, 12, 10), s.Gap(8), s.Align(s.Center)).Children(func() {
-				summary := w.tf("sidebar.total_files", plural(len(files), "file"), adds, dels)
+				summary := w.tf("sidebar.total_files", w.fileCountLabel(len(files)), adds, dels)
 				if viewed > 0 {
 					summary = w.tf("sidebar.viewed_summary", viewed, len(files), adds, dels)
 				}
 				ui.Text(summary).
-					Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.NoWrap(true))
+					Style(s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.NoWrap(true))
 				if src.kind == sourceWorkingTree && len(files) > 0 {
 					ui.PrimaryButton(func() string {
 						if w.commitOpen.Get() {
@@ -498,12 +530,12 @@ func (w *window) gitLogPane(pal *palette) {
 			s.BorderColor(pal.cardBorder),
 		).Children(func() {
 			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-				ui.TextInput(w.historyFilter).Placeholder(func() string { return w.t("sidebar.filter_history") }).Label("Filter history").Style(s.Grow(1))
+				ui.TextInput(w.historyFilter).Placeholder(func() string { return w.t("sidebar.filter_history") }).Label(func() string { return w.t("sidebar.filter_history") }).Style(s.Grow(1))
 				ui.ButtonBase().Label(func() string { return w.t("git.reflog_btn") }).
 					Style(
 						s.Height(26),
 						s.Padding(0, 9),
-						s.Radius(7),
+						s.Radius(radiusSm),
 						s.Align(s.Center),
 						s.Justify(s.Center),
 						s.NoShrink(true),
@@ -525,7 +557,7 @@ func (w *window) gitLogPane(pal *palette) {
 					w.gitShowReflog.Update(func(v bool) bool { return !v })
 				}).Children(func() {
 					ui.Text(func() string { return w.t("git.reflog_btn") }).Style(
-						s.FontSize(11),
+						s.FontSize(fontSmall),
 						s.FontWeight(s.Semibold),
 						s.TextColor(func() s.Color {
 							if w.gitShowReflog.Get() {
@@ -561,23 +593,23 @@ func (w *window) gitLogPane(pal *palette) {
 						if primary {
 							bg = s.Palette.Accent
 							bd = s.Palette.Accent
-							tc = s.Hex("#ffffff")
+							tc = s.Palette.AccentText
 							hoverBg = s.Palette.Accent.Alpha(0.88)
 						}
 						ui.ButtonBase().Label(lbl).Style(
-							s.Height(22), s.Padding(0, 8), s.Radius(6),
+							s.Height(22), s.Padding(0, 8), s.Radius(radiusSm),
 							s.BorderWidth(1), s.BorderColor(bd), s.Background(bg),
 							s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
 							s.Hover(s.Background(hoverBg)),
 						).OnClick(onClick).Children(func() {
-							ui.Text(lbl).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(tc), s.SingleLine(true))
+							ui.Text(lbl).Style(s.FontSize(fontSmall), s.FontWeight(s.Medium), s.TextColor(tc), s.SingleLine(true))
 						})
 					}
 					ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
-						ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Padding(2, 7), s.Radius(6),
+						ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Padding(2, 7), s.Radius(radiusSm),
 							s.Background(s.Palette.Accent.Alpha(0.12)), s.Shrink(1), s.MinWidth(0)).Children(func() {
 							ui.Icon(iconBranch).Style(s.Width(11), s.Height(11), s.TextColor(s.Palette.Accent), s.NoShrink(true))
-							ui.Text(labelRef).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Accent), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+							ui.Text(labelRef).Style(s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Accent), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 						})
 						ui.Box().Style(s.Grow(1))
 						if matched != nil && !matched.Current {
@@ -606,36 +638,12 @@ func (w *window) gitLogPane(pal *palette) {
 					if len(hashes) == 0 {
 						return
 					}
-					actBtn := func(lbl string, primary bool, onClick func()) {
-						bg := pal.headerBg
-						bd := pal.cardBorder
-						tc := s.Palette.Text
-						hoverBg := pal.hover
-						if primary {
-							bg = s.Palette.Accent
-							bd = s.Palette.Accent
-							tc = s.Hex("#ffffff")
-							hoverBg = s.Palette.Accent.Alpha(0.88)
-						}
-						ui.ButtonBase().Label(lbl).Style(
-							s.Height(22), s.Padding(0, 8), s.Radius(6),
-							s.BorderWidth(1), s.BorderColor(bd), s.Background(bg),
-							s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-							s.Hover(s.Background(hoverBg)),
-						).OnClick(onClick).Children(func() {
-							ui.Text(lbl).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(tc), s.SingleLine(true))
-						})
-					}
 					ui.Row().Style(s.Gap(5), s.Align(s.Center), s.Wrap(true)).Children(func() {
-						ui.Text(w.tf("git.selected_commits", len(hashes))).Style(s.FontSize(11), s.FontWeight(s.Semibold),
-							s.TextColor(s.Palette.Accent), s.Padding(2, 7), s.Radius(6), s.Background(s.Palette.Accent.Alpha(0.12)))
+						ui.Text(w.tf("git.selected_commits", len(hashes))).Style(s.FontSize(fontSmall), s.FontWeight(s.Semibold),
+							s.TextColor(s.Palette.Accent), s.Padding(2, 7), s.Radius(radiusSm), s.Background(s.Palette.Accent.Alpha(0.12)))
 						ui.Box().Style(s.Grow(1))
-						actBtn(w.t("git.view_diff"), false, func() { w.openCommitsSource(hashes, 0) })
-						actBtn(w.t("git.ai_review"), true, func() { w.openCommitsSource(hashes, 1) })
-						actBtn(w.t("git.ai_walkthrough"), false, func() { w.openCommitsSource(hashes, 2) })
-						actBtn(w.t("git.clear_selection"), false, func() {
-							clear(w.gitCheckedCommits)
-							w.gitCheckedTick.Update(func(n int) int { return n + 1 })
+						ui.Button(w.t("git.clear_selection")).OnClick(func() {
+							w.setCheckedCommits(map[string]bool{})
 						})
 					})
 				})
@@ -687,14 +695,24 @@ func (w *window) gitCommitGraphList(pal *palette) {
 		return m
 	}, nil)
 
-	laneColors := []s.Color{
-		s.Hex("#3d87f5"),
-		s.Hex("#28a745"),
-		s.Hex("#a371f7"),
-		s.Hex("#e39b3d"),
-		s.Hex("#e05d6f"),
-		s.Hex("#2bbac5"),
-	}
+	records := ui.NewMemoFunc(func() map[string][2]*aiSessionRuntime {
+		_ = w.aiTick.Get()
+		index := make(map[string][2]*aiSessionRuntime)
+		for _, rt := range w.listAISessions() {
+			if rt.session.SourceKind != sourceCommit {
+				continue
+			}
+			versions := index[rt.session.SourceRef]
+			for mode := 0; mode < 2; mode++ {
+				if rt.hasMode(mode) && versions[mode] == nil {
+					versions[mode] = rt
+				}
+			}
+			index[rt.session.SourceRef] = versions
+		}
+		return index
+	}, nil)
+	laneColors := pal.laneColors()
 
 	ui.List(filtered, func(cm git.Commit) string { return cm.Hash }, func(cm git.Commit, lr ui.ListRow) {
 		isCurrent := func() bool {
@@ -716,7 +734,7 @@ func (w *window) gitCommitGraphList(pal *palette) {
 		ui.Row().Style(
 			s.Padding(0, 8, 0, 6),
 			s.Gap(6),
-			s.Radius(9),
+			s.Radius(radiusMd),
 			s.Align(s.Stretch),
 			s.Background(func() s.Color {
 				if isCurrent() || lr.Selected() {
@@ -738,9 +756,9 @@ func (w *window) gitCommitGraphList(pal *palette) {
 					_ = w.gitCheckedTick.Get()
 					return w.gitCheckedCommits[commitItem.Hash]
 				}
-				ui.ButtonBase().Label("Select commit " + commitItem.Short).
+				ui.ButtonBase().Label(func() string { return w.tf("sidebar.select_commit", commitItem.Short) }).
 					Style(
-						s.Width(14), s.Height(14), s.Radius(4),
+						s.Width(14), s.Height(14), s.Radius(radiusXs),
 						s.BorderWidth(1),
 						s.BorderColor(func() s.Color {
 							if checked() {
@@ -757,16 +775,11 @@ func (w *window) gitCommitGraphList(pal *palette) {
 						s.Align(s.Center), s.Justify(s.Center),
 					).
 					OnClick(func() {
-						if w.gitCheckedCommits[commitItem.Hash] {
-							delete(w.gitCheckedCommits, commitItem.Hash)
-						} else {
-							w.gitCheckedCommits[commitItem.Hash] = true
-						}
-						w.gitCheckedTick.Update(func(n int) int { return n + 1 })
+						w.toggleCheckedCommit(commitItem.Hash)
 					}).
 					Children(func() {
 						ui.Show(checked, func() {
-							ui.Icon(iconCheck).Style(s.Width(10), s.Height(10), s.TextColor(s.Hex("#ffffff")))
+							ui.Icon(iconCheck).Style(s.Width(10), s.Height(10), s.TextColor(s.Palette.AccentText))
 						}, nil)
 					})
 			})
@@ -796,116 +809,84 @@ func (w *window) gitCommitGraphList(pal *palette) {
 			})
 
 			ui.ButtonBase().Label(commitItem.Subject).Style(s.Grow(1), s.MinWidth(0), s.Padding(6, 0)).OnClick(func() {
-				w.commitOpen.Set(false)
-				w.setSource(source{kind: sourceCommit, ref: commitItem.Hash})
+				w.openSourceInWorkspace(source{kind: sourceCommit, ref: commitItem.Hash})
+				w.gitAnalysisPane.Set(0)
 			}).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-					ui.Text(commitItem.Subject).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
-						s.TextColor(func() s.Color {
-							if isCurrent() || lr.Selected() {
-								return s.Palette.Accent
+					ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+						ui.Text(commitItem.Subject).Style(s.FontSize(fontBody), s.FontWeight(s.Semibold), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+							s.TextColor(func() s.Color {
+								if isCurrent() || lr.Selected() {
+									return s.Palette.Accent
+								}
+								return s.Palette.Text
+							}))
+						ui.Text(func() string { return formatShortDate(commitItem.Time) }).Style(s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+					})
+					ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Align(s.Center)).Children(func() {
+						ui.Text(commitItem.Short).Style(s.Font(w.codeFont()), s.FontSize(fontMicro), s.TextColor(pal.ref), s.NoShrink(true))
+						ui.Text(commitItem.Author).Style(s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted), s.Shrink(1), s.MinWidth(0), s.SingleLine(true))
+						ui.Dynamic(func() {
+							for mode, rt := range records.Get()[commitItem.Hash] {
+								if rt == nil {
+									continue
+								}
+								label := w.t("ai.badge_review")
+								if mode == aiModeWalkthrough {
+									label = w.t("ai.badge_walkthrough")
+								}
+								label += " · " + w.recordStatus(rt, mode)
+								ui.ButtonBase().Label(label).OnClick(func() { w.openHistoryRecord(rt, mode) }).Children(func() {
+									ui.Text(label).Style(s.FontSize(fontMicro), s.TextColor(s.Palette.Accent))
+								})
 							}
-							return s.Palette.Text
-						}))
-					ui.Text(func() string { return w.formatRelativeTime(commitItem.Time) }).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+						})
+						if commitItem.Refs != "" {
+							var cleaned []string
+							for _, rawRef := range strings.Split(commitItem.Refs, ",") {
+								r := strings.TrimSpace(rawRef)
+								if r == "" || r == "HEAD" {
+									continue
+								}
+								cleaned = append(cleaned, r)
+							}
+							shown := 0
+							for _, r := range cleaned {
+								col := s.Palette.Accent
+								bg := s.Palette.Accent.Alpha(0.12)
+								if strings.HasPrefix(r, "HEAD -> ") {
+									r = strings.TrimPrefix(r, "HEAD -> ")
+									col = pal.addText
+									bg = pal.addBg
+								} else if strings.HasPrefix(r, "tag: ") {
+									r = strings.TrimPrefix(r, "tag: ")
+									col = pal.ref
+									bg = pal.ref.Alpha(0.14)
+								} else if strings.Contains(r, "/") {
+									col = pal.purple
+									bg = pal.purple.Alpha(0.14)
+								}
+								ui.Text(r).Style(s.FontSize(fontMicro), s.FontWeight(s.Semibold), s.Padding(1, 5), s.Radius(radiusXs),
+									s.Background(bg), s.TextColor(col), s.SingleLine(true), s.MaxWidth(100))
+								shown++
+								if shown >= 2 {
+									break
+								}
+							}
+							if len(cleaned) > 2 {
+								ui.Text(fmt.Sprintf("+%d", len(cleaned)-2)).Style(s.FontSize(fontMicro), s.FontWeight(s.Semibold),
+									s.Padding(1, 4), s.Radius(radiusXs), s.Background(pal.pill), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+							}
+						}
+					})
 				})
-				ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Align(s.Center)).Children(func() {
-					ui.Text(commitItem.Short).Style(s.Font(w.codeFont()), s.FontSize(10), s.TextColor(pal.ref), s.NoShrink(true))
-					ui.Text(commitItem.Author).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.MaxWidth(90), s.SingleLine(true))
-					if commitItem.Refs != "" {
-						var cleaned []string
-						for _, rawRef := range strings.Split(commitItem.Refs, ",") {
-							r := strings.TrimSpace(rawRef)
-							if r == "" || r == "HEAD" {
-								continue
-							}
-							cleaned = append(cleaned, r)
-						}
-						shown := 0
-						for _, r := range cleaned {
-							col := s.Palette.Accent
-							bg := s.Palette.Accent.Alpha(0.12)
-							if strings.HasPrefix(r, "HEAD -> ") {
-								r = strings.TrimPrefix(r, "HEAD -> ")
-								col = pal.addText
-								bg = pal.addBg
-							} else if strings.HasPrefix(r, "tag: ") {
-								r = strings.TrimPrefix(r, "tag: ")
-								col = pal.ref
-								bg = pal.ref.Alpha(0.14)
-							} else if strings.Contains(r, "/") {
-								col = s.Hex("#a371f7")
-								bg = s.Hex("#a371f7").Alpha(0.14)
-							}
-							ui.Text(r).Style(s.FontSize(9), s.FontWeight(s.Semibold), s.Padding(1, 5), s.Radius(4),
-								s.Background(bg), s.TextColor(col), s.SingleLine(true), s.MaxWidth(100))
-							shown++
-							if shown >= 2 {
-								break
-							}
-						}
-						if len(cleaned) > 2 {
-							ui.Text(fmt.Sprintf("+%d", len(cleaned)-2)).Style(s.FontSize(9), s.FontWeight(s.Semibold),
-								s.Padding(1, 4), s.Radius(4), s.Background(pal.pill), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-						}
-					}
-				})
-			})
 			})
 
 			ui.Box().Style(s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
-				ui.ButtonBase().Label(func() string { return w.t("sidebar.commit_actions") }).Tooltip(func() string { return w.t("sidebar.commit_actions") }).
-					Style(s.Padding(2, 4), s.Radius(5), s.Hover(s.Background(pal.hover))).
-					Children(func() {
-						ui.Icon(iconMore).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.TextMuted))
-					}).
-					Menu(func(m *ui.Menu) {
-						m.Item(w.t("git.ai_review")).OnClick(func() {
-							w.openCommitsSource([]string{commitItem.Hash}, 1)
-						})
-						m.Item(w.t("git.ai_walkthrough")).OnClick(func() {
-							w.openCommitsSource([]string{commitItem.Hash}, 2)
-						})
-						m.Separator()
-						m.Item(w.t("git.cherry_pick")).OnClick(func() {
-							w.runGitAction(w.tf("git.notice_cherry_picked", commitItem.Short), func() (string, error) {
-								return w.repo.CherryPick(commitItem.Hash)
-							})
-						})
-						m.Item(w.t("git.revert")).OnClick(func() {
-							w.runGitAction(w.tf("git.notice_reverted", commitItem.Short), func() (string, error) {
-								return w.repo.RevertCommit(commitItem.Hash)
-							})
-						})
-						m.Separator()
-						m.Item(w.t("git.new_branch") + "…").OnClick(func() {
-							w.newBranchName.Set("")
-							w.newBranchBase.Set(commitItem.Hash)
-							w.newBranchOpen.Set(true)
-						})
-						m.Item(w.t("git.new_tag") + "…").OnClick(func() {
-							w.newTagName.Set("")
-							w.newTagRev.Set(commitItem.Hash)
-							w.newTagMsg.Set("")
-							w.newTagOpen.Set(true)
-						})
-						m.Item(w.t("git.reset")).OnClick(func() {
-							w.resetTargetRev.Set(commitItem.Hash)
-							w.resetMode.Set(1)
-							w.resetDialogOpen.Set(true)
-						})
-						m.Separator()
-						m.Item(w.t("sidebar.copy_sha")).OnClick(func() {
-							if c := ui.Current(); c != nil {
-								c.WriteClipboard(commitItem.Hash)
-								c.Toast(w.tf("git.notice_copied", commitItem.Short))
-							}
-						})
-					})
+				w.commitActionsMenu(pal, commitItem)
 			})
 		})
-	}).Select(histSel).Label("History").Style(s.Grow(1), s.Padding(0, 12, 0, 6))
+	}).Select(histSel).Label(func() string { return w.t("sidebar.history_label") }).Style(s.Grow(1), s.Padding(0, 12, 0, 6))
 
 	if w.historyMore {
 		ui.Box().Style(s.Padding(8, 10)).Children(func() {

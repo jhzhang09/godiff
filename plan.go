@@ -57,12 +57,12 @@ func (w *window) savePlanFile() {
 	}
 	text := w.planBuf.String()
 	if err := os.WriteFile(w.planPath.Peek(), []byte(text), 0o644); err != nil {
-		w.toast("Failed to save plan: " + err.Error())
+		w.toastErr("plan.save_failed", err)
 		return
 	}
 	w.planBuf.MarkSaved()
 	w.planText.Set(text)
-	w.toast("Saved " + filepath.Base(w.planPath.Peek()))
+	w.toast(w.tf("plan.saved", filepath.Base(w.planPath.Peek())))
 }
 
 func (w *window) planSurface() {
@@ -73,7 +73,7 @@ func (w *window) planSurface() {
 	ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.Background(pal.appBg)).Children(func() {
 		ui.Column().Style(s.MaxWidth(900), s.Width(s.Fill), s.Margin(0, s.AutoMargin), s.Padding(20, 24, 40), s.Gap(14)).Children(func() {
 			// Plan header card
-			ui.Row().Style(s.Padding(12, 16), s.Radius(10), s.Gap(10), s.Align(s.Center),
+			ui.Row().Style(s.Padding(12, 16), s.Radius(radiusMd), s.Gap(10), s.Align(s.Center),
 				s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
 				ui.Icon(iconFile).Style(s.Width(16), s.Height(16), s.TextColor(pal.ref), s.NoShrink(true))
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
@@ -83,8 +83,8 @@ func (w *window) planSurface() {
 							return name + " •"
 						}
 						return name
-					}).Style(s.FontSize(14), s.FontWeight(s.Bold))
-					ui.Text(w.planPath).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
+					}).Style(s.FontSize(fontSubhead), s.FontWeight(s.Bold))
+					ui.Text(w.planPath).Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
 				})
 				ui.Segmented(w.planMode, w.t("plan.preview"), w.t("plan.source"))
 				ui.Show(w.planDirty, func() {
@@ -96,7 +96,7 @@ func (w *window) planSurface() {
 			})
 
 			// Plan body
-			ui.Box().Style(s.Padding(20, 24), s.Radius(10),
+			ui.Box().Style(s.Padding(20, 24), s.Radius(radiusMd),
 				s.Background(pal.codeBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
 				ui.Show(func() bool { return w.planMode.Get() == 0 }, func() {
 					markdown.View(func() string {
@@ -148,7 +148,7 @@ func (w *window) planSurface() {
 				}
 				ui.Column().Style(s.Gap(8)).Children(func() {
 					ui.Text(w.tf("plan.comments_count", len(mine))).
-						Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted))
+						Style(s.FontSize(fontBody), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted))
 					for _, cm := range mine {
 						w.commentCard(cm, nil)
 					}

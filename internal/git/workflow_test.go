@@ -477,3 +477,37 @@ func TestDiscardFilePreservesStagedChanges(t *testing.T) {
 		t.Fatalf("new.txt after discard = %q, want %q", string(gotNew), "staged-new\n")
 	}
 }
+
+func TestMultiCommitDiffDoesNotTreatEqualCountsOnDifferentBranchesAsRange(t *testing.T) {
+	r := initWorkflowRepo(t)
+	base := r.HeadHash()
+	add := func(path string) string {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(r.Root, path), []byte(path+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		hash, err := r.CommitChanges(path, []string{path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return hash
+	}
+	selectedSide := add("selected-side.txt")
+	runGit(t, r.Root, "checkout", "-b", "other", base)
+	add("not-selected.txt")
+	selectedTip := add("selected-tip.txt")
+	files, _, oldRev, newRev, _, err := r.MultiCommitDiff([]string{selectedSide, selectedTip}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if oldRev != "" || newRev != "" {
+		t.Fatal("different branches were treated as a continuous range")
+	}
+	paths := map[string]bool{}
+	for _, f := range files {
+		paths[f.Path] = true
+	}
+	if len(paths) != 2 || !paths["selected-side.txt"] || !paths["selected-tip.txt"] || paths["not-selected.txt"] {
+		t.Fatalf("combination included an unselected commit: %v", paths)
+	}
+}

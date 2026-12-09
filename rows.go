@@ -15,6 +15,16 @@ const (
 	sideOld
 )
 
+// statusLetter is a file's status letter, as the file tree and the changed
+// files card show it. Git marks untracked files "?", which reads as an
+// error beside the A/M/D letters, and the diff shows them as additions.
+func statusLetter(st diff.Status) string {
+	if st == diff.Untracked {
+		return "A"
+	}
+	return string(st)
+}
+
 // fileIcon draws the icon of a file's kind in its color.
 func fileIcon(f *fileState, size float32) ui.Element {
 	if f.Directory {

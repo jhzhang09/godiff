@@ -42,7 +42,7 @@ func (w *window) lookupDefinitionAtCursor(f *fileState) {
 	}
 	sym := wordAtOffset(buf.String(), d.Cursor())
 	if sym == "" {
-		w.toast("Place caret on an identifier to look up its definition")
+		w.toast(w.t("definition.place_caret"))
 		return
 	}
 	w.lookupDefinition(f.Path, sym)
@@ -83,13 +83,13 @@ func (w *window) definitionDialog() {
 			}, func() { w.defOpen.Set(false) })
 			ui.Show(func() bool { return len(w.defMatches.Get()) == 0 }, func() {
 				ui.Text(func() string { return w.t("def.not_found") }).
-					Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.Padding(12, 0))
+					Style(s.FontSize(fontSubhead), s.TextColor(s.Palette.TextMuted), s.Padding(12, 0))
 			}, func() {
 				ui.Column().Style(s.Gap(6), s.MaxHeight(200), s.Overflow(s.Scroll)).Children(func() {
 					ui.For(w.defMatches, func(loc symbols.Location) string {
 						return fmt.Sprintf("%s:%d", loc.Path, loc.Line)
 					}, func(loc symbols.Location) {
-						ui.Row().Style(s.Padding(8, 10), s.Radius(8), s.Gap(8), s.Align(s.Center),
+						ui.Row().Style(s.Padding(8, 10), s.Radius(radiusMd), s.Gap(8), s.Align(s.Center),
 							s.Background(func() s.Color {
 								ms := w.defMatches.Get()
 								idx := w.defSel.Get()
@@ -107,11 +107,11 @@ func (w *window) definitionDialog() {
 								}
 							}
 						}).Children(func() {
-							ui.Text(loc.Kind).Style(s.FontSize(11), s.FontWeight(s.Semibold),
-								s.Padding(2, 6), s.Radius(5), s.Background(s.Palette.Surface),
+							ui.Text(loc.Kind).Style(s.FontSize(fontSmall), s.FontWeight(s.Semibold),
+								s.Padding(2, 6), s.Radius(radiusSm), s.Background(s.Palette.Surface),
 								s.TextColor(s.Palette.Accent))
 							ui.Text(fmt.Sprintf("%s:%d", loc.Path, loc.Line)).
-								Style(s.Font(w.codeFont()), s.FontSize(12), s.FontWeight(s.Semibold), s.Grow(1))
+								Style(s.Font(w.codeFont()), s.FontSize(fontBody), s.FontWeight(s.Semibold), s.Grow(1))
 						})
 					})
 				})
@@ -134,7 +134,7 @@ func (w *window) definitionDialog() {
 						NoScrollbars:   true,
 						NoActiveLine:   true,
 					}
-					ui.Box().Style(s.Radius(8), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Overflow(s.Clip)).Children(func() {
+					ui.Box().Style(s.Radius(radiusMd), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Overflow(s.Clip)).Children(func() {
 						editor.View(st).Style(s.Width(s.Fill))
 					})
 					ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {

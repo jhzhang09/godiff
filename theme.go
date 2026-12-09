@@ -51,6 +51,17 @@ type palette struct {
 	lineSubtle      s.Color // hairline divider
 	violet          s.Color // Roost violet accent
 	inkPrimary      s.Color // high-contrast Roost ink
+	shadowHair      s.Color // hairline elevation under cards and rows
+	shadowSoft      s.Color // raised empty-state cards
+	shadowThumb     s.Color // the selected segment of a segmented control
+	shadowDialog    s.Color // dialogs and other floating surfaces
+	blue            s.Color // commit-graph lanes, AI note markers, image split line
+	green           s.Color
+	purple          s.Color // also the remote-branch ref badge
+	orange          s.Color
+	red             s.Color
+	teal            s.Color
+	merged          s.Color // the "Merged" pull-request badge
 	syntax          [highlight.NumClasses]s.Color
 }
 
@@ -89,6 +100,17 @@ var (
 		lineSubtle:      s.Hex("#eef0f3"),
 		violet:          s.Hex("#7357f1"),
 		inkPrimary:      s.Hex("#101217"),
+		shadowHair:      s.RGBA(14, 20, 48, 0.05),
+		shadowSoft:      s.RGBA(0, 0, 0, 0.06),
+		shadowThumb:     s.RGBA(0, 0, 0, 0.12),
+		shadowDialog:    s.RGBA(14, 20, 48, 0.24),
+		blue:            s.Hex("#3d87f5"),
+		green:           s.Hex("#28a745"),
+		purple:          s.Hex("#a371f7"),
+		orange:          s.Hex("#e39b3d"),
+		red:             s.Hex("#e05d6f"),
+		teal:            s.Hex("#2bbac5"),
+		merged:          s.Hex("#8250df"),
 	}
 	darkPalette = palette{
 		appBg:           s.Hex("#16171b"),
@@ -124,6 +146,17 @@ var (
 		lineSubtle:      s.Hex("#292a30"),
 		violet:          s.Hex("#a08bff"),
 		inkPrimary:      s.Hex("#ececf0"),
+		shadowHair:      s.RGBA(14, 20, 48, 0.05),
+		shadowSoft:      s.RGBA(0, 0, 0, 0.06),
+		shadowThumb:     s.RGBA(0, 0, 0, 0.12),
+		shadowDialog:    s.RGBA(14, 20, 48, 0.24),
+		blue:            s.Hex("#3d87f5"),
+		green:           s.Hex("#28a745"),
+		purple:          s.Hex("#a371f7"),
+		orange:          s.Hex("#e39b3d"),
+		red:             s.Hex("#e05d6f"),
+		teal:            s.Hex("#2bbac5"),
+		merged:          s.Hex("#8250df"),
 	}
 	lightEditorTheme *editor.Theme
 	darkEditorTheme  *editor.Theme
@@ -309,6 +342,17 @@ func buildAdaptivePalette(l, d palette) palette {
 		lineSubtle:      ld(l.lineSubtle, d.lineSubtle),
 		violet:          ld(l.violet, d.violet),
 		inkPrimary:      ld(l.inkPrimary, d.inkPrimary),
+		shadowHair:      ld(l.shadowHair, d.shadowHair),
+		shadowSoft:      ld(l.shadowSoft, d.shadowSoft),
+		shadowThumb:     ld(l.shadowThumb, d.shadowThumb),
+		shadowDialog:    ld(l.shadowDialog, d.shadowDialog),
+		blue:            ld(l.blue, d.blue),
+		green:           ld(l.green, d.green),
+		purple:          ld(l.purple, d.purple),
+		orange:          ld(l.orange, d.orange),
+		red:             ld(l.red, d.red),
+		teal:            ld(l.teal, d.teal),
+		merged:          ld(l.merged, d.merged),
 	}
 	for i := range p.syntax {
 		p.syntax[i] = ld(l.syntax[i], d.syntax[i])

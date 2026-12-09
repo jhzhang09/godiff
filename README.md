@@ -21,7 +21,7 @@ dark mode, menus and vibrancy.
   against `HEAD` or separate **Staged** and **Unstaged** sections with Stage /
   Unstage actions.
 - **Markdown preview & lightweight definition lookup**: toggle **Preview** on
-  Markdown files (`ui/markdown`), or press <kbd>F12</kbd> / <kbd>⌘Click</kbd> on
+  Markdown files (`ui/markdown`), or press <kbd>F12</kbd> (or ⌘Click) on
   an identifier to jump to local definitions without an LSP.
 - **Viewed files**: marking a file viewed collapses it, and it opens again
   once it changes. Generated files (lockfiles, `*.min.js`,
@@ -55,6 +55,18 @@ dark mode, menus and vibrancy.
 - **File icons** of each kind of file, in its color, as codiff's file tree
   draws them: the icons of [@pierre/trees](https://www.npmjs.com/package/@pierre/trees).
 
+## 审查、导览与分析历史
+
+- Git 中勾选提交会直接更新组合 Diff；点击提交标题返回单提交。相同提交集合按不同顺序勾选，使用同一范围的历史。
+- 详情区固定提供「差异」「代码审查」「变更导览」。切换视图或打开历史只读取结果；开始、重新生成和重试才启动 AI。
+- 每次审查或导览独立保存。重新生成时旧结果继续可读，后台完成后通过「查看最新结果」切换；失败、取消和应用退出导致的中断会保留状态。
+- 在审查报告中点击文件位置可查看对应差异。差异页支持用问题列表、上一条／下一条和 `N`／`⇧N` 浏览同一版本中可定位的文件说明与行内批注。「返回审查报告」恢复原筛选和阅读位置。
+- 导览的步骤和已读状态按版本保存。步骤菜单可直接选章，点击代码位置后可返回原步骤。「标为已读并继续」同时记录进度，单独切换步骤只翻页。
+- 「分析历史」按范围归组，可按提交 SHA、提交主题和结果摘要检索，也可只看组合。打开记录恢复范围与版本；返回恢复进入历史前的视图。
+- 删除操作明确区分一次审查与一份导览。清空历史需要确认仓库和数量，并保留运行中的任务。
+- 旧记录仍可阅读，无法确认的生成时间显示「时间未知」。代码变化或快照不可还原时禁用无法验证的代码定位。
+- 窄窗口下 Git 自动收起分支栏，保留提交列表和详情；分支入口仍可从顶栏访问。
+
 ## Usage
 
 ```sh
@@ -86,20 +98,34 @@ last, and **File → Open Recent** lists the ten opened lately.
 |---|---|
 | <kbd>⌘K</kbd> | Command bar |
 | <kbd>⌘P</kbd> | Filter files |
-| <kbd>⌘F</kbd> | Find in diffs |
-| <kbd>⌘S</kbd> | Save in-place edits |
-| <kbd>F12</kbd> / <kbd>⌘Click</kbd> | Go to definition |
-| <kbd>J</kbd> / <kbd>K</kbd> | Next / previous hunk |
-| <kbd>N</kbd> / <kbd>⇧N</kbd> | Next / previous AI note |
+| <kbd>⌘1</kbd> | Changes |
+| <kbd>⌘2</kbd> | Git workspace |
+| <kbd>⌘3</kbd> | Pull requests & merge requests |
+| <kbd>⌘4</kbd> | Analysis history |
 | <kbd>⌘⇧B</kbd> | Toggle the sidebar |
-| <kbd>⌘1</kbd> / <kbd>⌘2</kbd> / <kbd>⌘3</kbd> | Files / History / PRs & MRs |
-| <kbd>⌘⇧I</kbd> | Review with AI |
-| <kbd>⌘⇧W</kbd> | Toggle AI Walkthrough |
+| <kbd>⌘,</kbd> | Settings |
+| <kbd>⌘O</kbd> | Open a repository |
+| <kbd>⌘⇧C</kbd> | Open a commit |
+| <kbd>⇧/</kbd> | All the shortcuts |
+| <kbd>⌘F</kbd> | Find in diffs |
+| <kbd>⌘⇧F</kbd> | Search across files |
+| <kbd>⌘S</kbd> | Save in-place edits |
+| <kbd>F12</kbd> | Go to definition (also ⌘Click) |
+| <kbd>J</kbd> | Next hunk |
+| <kbd>K</kbd> | Previous hunk |
+| <kbd>Enter</kbd> | Comment on the line under the cursor |
 | <kbd>⌥Z</kbd> | Toggle word wrap |
 | <kbd>⌘⇧O</kbd> | Open the file in your editor |
 | <kbd>⌘R</kbd> | Refresh the changes |
-| <kbd>⌘+</kbd> / <kbd>⌘-</kbd> / <kbd>⌘0</kbd> | Code font size |
-| <kbd>⇧?</kbd> | All the shortcuts |
+| <kbd>⌘=</kbd> | Code font size up |
+| <kbd>⌘-</kbd> | Code font size down |
+| <kbd>⌘0</kbd> | Code font size reset |
+| <kbd>⌘⇧I</kbd> | Review with AI |
+| <kbd>⌘⇧W</kbd> | Toggle AI Walkthrough |
+| <kbd>N</kbd> | Next review finding in the diff |
+| <kbd>⇧N</kbd> | Previous review finding in the diff |
+| <kbd>⌘⇧Enter</kbd> | Commit |
+| <kbd>⌘⇧M</kbd> | Copy comments as Markdown |
 
 ## Configuration
 

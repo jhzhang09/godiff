@@ -70,7 +70,7 @@ func (w *window) commitView() {
 		// Header
 		ui.Row().Style(s.Padding(12, 20), s.Gap(12), s.Align(s.Center),
 			s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.cardBorder)).Children(func() {
-			ui.Text(w.t("commit.title")).Style(s.FontSize(20), s.FontWeight(s.Bold))
+			ui.Text(w.t("commit.title")).Style(s.FontSize(fontTitle), s.FontWeight(s.Bold))
 			if w.branch != "" {
 				chip(pal, iconBranch, w.branch, pal.ref)
 			}
@@ -84,20 +84,20 @@ func (w *window) commitView() {
 					s.Width(s.Fill),
 					s.Padding(20, 22),
 					s.Gap(12),
-					s.Radius(14),
+					s.Radius(radiusLg),
 					s.Background(pal.codeBg),
 					s.BorderWidth(1),
 					s.BorderColor(pal.cardBorder),
-					s.Shadow(s.BoxShadow{Y: 4, Blur: 16, Color: s.RGBA(14, 20, 48, 0.06)}),
+					s.Shadow(shadowRaised(pal)),
 				).Children(func() {
 				ui.Show(func() bool { return w.commitDone.Get() != "" }, func() {
-					ui.Row().Style(s.Gap(10), s.Padding(12, 14), s.Radius(10), s.Align(s.Center),
+					ui.Row().Style(s.Gap(10), s.Padding(12, 14), s.Radius(radiusMd), s.Align(s.Center),
 						s.Background(pal.viewed.Alpha(0.10)), s.BorderWidth(1), s.BorderColor(pal.viewed.Alpha(0.25))).Children(func() {
 						ui.Icon(iconCheckCircle).Style(s.Width(20), s.Height(20), s.TextColor(pal.viewed))
 						ui.Column().Style(s.Gap(2), s.Grow(1)).Children(func() {
 							ui.Text(w.tf("commit.committed_files", plural(w.committedFiles, "file"))).Style(s.FontWeight(s.Bold))
 							ui.Textf("%s · onto %s", w.commitDone, w.branchSig).
-								Style(s.Font(w.codeFont()), s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+								Style(s.Font(w.codeFont()), s.FontSize(fontBody), s.TextColor(s.Palette.TextMuted))
 						})
 						ui.PrimaryButton(w.t("commit.done")).OnClick(func() {
 							w.commitOpen.Set(false)
@@ -107,8 +107,8 @@ func (w *window) commitView() {
 				}, nil)
 
 				ui.Show(func() bool { return w.commitErr.Get() != "" }, func() {
-					ui.Box().Style(s.Padding(10, 12), s.Radius(8), s.Background(pal.delBg)).Children(func() {
-						ui.Text(w.commitErr).Style(s.FontSize(12), s.TextColor(pal.delText))
+					ui.Box().Style(s.Padding(10, 12), s.Radius(radiusMd), s.Background(pal.delBg)).Children(func() {
+						ui.Text(w.commitErr).Style(s.FontSize(fontBody), s.TextColor(pal.delText))
 					})
 				}, nil)
 
@@ -120,7 +120,7 @@ func (w *window) commitView() {
 				}
 
 				ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-					ui.Text(w.t("commit.subject_label")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted), s.Grow(1))
+					ui.Text(w.t("commit.subject_label")).Style(s.FontSize(fontBody), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted), s.Grow(1))
 					ui.Button(func() string {
 						if w.commitAIBusy.Get() {
 							return w.t("commit.generating")
@@ -130,7 +130,7 @@ func (w *window) commitView() {
 				})
 				ui.TextInput(w.commitSubject).Placeholder(func() string { return w.t("commit.subject_placeholder") }).OnSubmit(submit).AutoFocus().Style(s.Width(s.Fill))
 
-				ui.Text(w.t("commit.desc_label")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted))
+				ui.Text(w.t("commit.desc_label")).Style(s.FontSize(fontBody), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted))
 				ui.TextInput(w.commitBody).Placeholder(func() string { return w.t("commit.desc_placeholder") }).Multiline(true).Style(s.Width(s.Fill), s.MinHeight(96))
 
 				ui.Row().Style(s.Align(s.Center), s.Gap(12)).Children(func() {
@@ -155,7 +155,7 @@ func (w *window) commitView() {
 					}
 					ui.Row().Style(s.Align(s.Center), s.PaddingTop(6)).Children(func() {
 						ui.Text(w.tf("commit.files_selected", chosen, len(files))).
-							Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted), s.Grow(1))
+							Style(s.FontSize(fontBody), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted), s.Grow(1))
 						ui.Button(w.t("commit.select_all")).OnClick(func() {
 							for _, f := range files {
 								w.commitPaths[f.Path] = true
@@ -169,7 +169,7 @@ func (w *window) commitView() {
 							w.commitTick.Update(func(n int) int { return n + 1 })
 						})
 					})
-					ui.Column().Style(s.Radius(10), s.Background(pal.codeBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
+					ui.Column().Style(s.Radius(radiusMd), s.Background(pal.codeBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
 						for _, f := range files {
 							fs := f
 							checked := ui.NewSignal(w.commitPaths[fs.Path])
@@ -181,17 +181,17 @@ func (w *window) commitView() {
 								})
 								ui.Box().Style(s.Grow(1))
 								if fs.Additions > 0 {
-									ui.Textf("+%d", fs.Additions).Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(pal.addText))
+									ui.Textf("+%d", fs.Additions).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(pal.addText))
 								}
 								if fs.Deletions > 0 {
-									ui.Textf("−%d", fs.Deletions).Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(pal.delText))
+									ui.Textf("−%d", fs.Deletions).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(pal.delText))
 								}
 							})
 						}
 					})
 					ui.Show(func() bool { return w.commitOutput.Get() != "" }, func() {
-						ui.Box().Style(s.Padding(10, 12), s.Radius(8), s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
-							ui.Text(w.commitOutput).Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+						ui.Box().Style(s.Padding(10, 12), s.Radius(radiusMd), s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
+							ui.Text(w.commitOutput).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted))
 						})
 					}, nil)
 

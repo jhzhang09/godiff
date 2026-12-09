@@ -568,9 +568,21 @@ func (r *Repo) MultiCommitDiff(hashes []string, opts Options) (files []*diff.Fil
 	if base != EmptyTree {
 		countArg = base + ".." + newest.Hash
 	}
-	if out, cErr := r.Git("rev-list", "--count", countArg); cErr == nil {
-		if n, pErr := strconv.Atoi(strings.TrimSpace(string(out))); pErr == nil && n == len(commits) {
+	// 不同分支上的提交数可能恰好相等，只有成员完全匹配时才能按区间取差异。
+	if out, cErr := r.Git("rev-list", "--max-count="+strconv.Itoa(len(commits)+1), countArg); cErr == nil {
+		members := strings.Fields(string(out))
+		if len(members) == len(commits) {
+			actual := make(map[string]bool, len(members))
+			for _, hash := range members {
+				actual[hash] = true
+			}
 			contiguous = true
+			for _, commit := range commits {
+				if !actual[commit.Hash] {
+					contiguous = false
+					break
+				}
+			}
 		}
 	}
 

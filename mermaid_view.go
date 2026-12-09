@@ -22,7 +22,7 @@ func renderMermaidBlock(b *markdown.CodeBlockView) {
 			diag, err := mermaid.Parse(src)
 			pal := paletteFor(ui.Current().Theme())
 
-			ui.Column().Style(s.Radius(8), s.Overflow(s.Clip),
+			ui.Column().Style(s.Radius(radiusMd), s.Overflow(s.Clip),
 				s.Background(pal.codeBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
 				// Header bar
 				ui.Row().Style(s.Padding(6, 10), s.Gap(6), s.Align(s.Center),
@@ -31,7 +31,7 @@ func renderMermaidBlock(b *markdown.CodeBlockView) {
 					if diag != nil {
 						kindLabel = "Mermaid · " + string(diag.Kind)
 					}
-					ui.Text(kindLabel).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Accent), s.Grow(1))
+					ui.Text(kindLabel).Style(s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Accent), s.Grow(1))
 					if err == nil {
 						ui.Button(func() string {
 							if showSource.Get() {
@@ -48,7 +48,7 @@ func renderMermaidBlock(b *markdown.CodeBlockView) {
 								})
 								ui.Text(func() string {
 									return fmt.Sprintf("%d%%", int(math.Round(float64(zoom.Get()*100))))
-								}).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+								}).Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted))
 								ui.Button("+").OnClick(func() {
 									zoom.Update(func(z float32) float32 { return min(z+0.2, 2.0) })
 								})

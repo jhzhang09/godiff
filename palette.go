@@ -48,30 +48,30 @@ func (w *window) palette() {
 			splitLabel = w.t("palette.combine_staged")
 		}
 		return []command.Item{
-			{ID: "filter", Title: w.t("menu.filter_files"), Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyP}},
-			{ID: "find", Title: w.t("menu.find_in_diffs"), Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyF}},
-			{ID: "global-search", Title: w.t("menu.global_search"), Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyF}},
+			{ID: "filter", Title: w.t("menu.filter_files"), Shortcut: sc("filter")},
+			{ID: "find", Title: w.t("menu.find_in_diffs"), Shortcut: sc("find")},
+			{ID: "global-search", Title: w.t("menu.global_search"), Shortcut: sc("global-search")},
 			{ID: "switch-repo", Title: w.t("palette.switch_repo")},
-			{ID: "save", Title: w.t("menu.save_file"), Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyS}, Disabled: !w.hasDirtyFiles()},
-			{ID: "def", Title: w.t("palette.go_def"), Detail: selected, Shortcut: command.Shortcut{Key: ui.KeyF12}},
-			{ID: "open-commit", Title: w.t("palette.open_commit")},
+			{ID: "save", Title: w.t("menu.save_file"), Shortcut: sc("save"), Disabled: !w.hasDirtyFiles()},
+			{ID: "def", Title: w.t("palette.go_def"), Detail: selected, Shortcut: sc("def")},
+			{ID: "open-commit", Title: w.t("palette.open_commit"), Shortcut: sc("open-commit")},
 			{ID: "open-branch", Title: w.t("palette.open_branch")},
 			{ID: "open-range", Title: w.t("palette.open_range")},
 			{ID: "open-pull", Title: w.t("palette.open_pull")},
 			{ID: "open-mr", Title: w.t("palette.open_mr")},
 			{ID: "open-plan", Title: w.t("palette.open_plan")},
-			{ID: "open-folder", Title: w.t("menu.open_folder"), Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyO}},
-			{ID: "tab-files", Title: w.t("menu.files"), Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.Key1}},
-			{ID: "tab-git", Title: w.t("menu.git_workflow"), Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.Key2}},
-			{ID: "tab-pulls", Title: w.t("menu.pull_requests"), Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.Key3}},
-			{ID: "tab-ai", Title: w.t("menu.ai_studio"), Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.Key4}},
+			{ID: "open-folder", Title: w.t("menu.open_folder"), Shortcut: sc("open-folder")},
+			{ID: "tab-files", Title: w.t("menu.files"), Shortcut: sc("tab-files")},
+			{ID: "tab-git", Title: w.t("menu.git_workflow"), Shortcut: sc("tab-git")},
+			{ID: "tab-pulls", Title: w.t("menu.pull_requests"), Shortcut: sc("tab-pulls")},
+			{ID: "tab-ai", Title: w.t("menu.ai_studio"), Shortcut: sc("tab-ai")},
 			{ID: "git-fetch", Title: "Git: " + w.t("toolbar.fetch"), Disabled: w.repo == nil},
 			{ID: "git-pull", Title: "Git: " + w.t("toolbar.pull"), Disabled: w.repo == nil},
 			{ID: "git-push", Title: "Git: " + w.t("toolbar.push"), Disabled: w.repo == nil},
 			{ID: "git-new-branch", Title: "Git: " + w.t("git.new_branch"), Disabled: w.repo == nil},
 			{ID: "git-stash", Title: "Git: " + w.t("git.stash_save"), Disabled: w.repo == nil},
-			{ID: "ai-review", Title: w.t("menu.review_ai"), Detail: w.agentHint(), Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyI}},
-			{ID: "ai-walkthrough", Title: w.t("menu.ai_walkthrough"), Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyW}},
+			{ID: "ai-review", Title: w.t("menu.review_ai"), Detail: w.agentHint(), Shortcut: sc("ai-review")},
+			{ID: "ai-walkthrough", Title: w.t("menu.ai_walkthrough"), Shortcut: sc("ai-walkthrough")},
 			{ID: "export-html", Title: w.t("menu.export_html")},
 			{ID: "install-skill", Title: w.t("palette.install_skill")},
 			{ID: "group-kind", Title: w.t("palette.group_kind")},
@@ -79,36 +79,36 @@ func (w *window) palette() {
 			{ID: "group-none", Title: w.t("palette.ungroup")},
 			{ID: "split-staged", Title: splitLabel, Disabled: src.kind != sourceWorkingTree},
 			{ID: "worktree", Title: w.t("palette.worktree"), Disabled: w.repo == nil},
-			{ID: "commit", Title: w.t("menu.commit"), Disabled: src.kind != sourceWorkingTree},
-			{ID: "copy-comments", Title: w.t("menu.copy_comments"), Disabled: len(w.commentsSig.Get()) == 0},
+			{ID: "commit", Title: w.t("menu.commit"), Shortcut: sc("commit"), Disabled: src.kind != sourceWorkingTree},
+			{ID: "copy-comments", Title: w.t("menu.copy_comments"), Shortcut: sc("copy-comments"), Disabled: len(w.commentsSig.Get()) == 0},
 			{ID: "submit-review", Title: w.t("pr.submit_review"), Disabled: src.kind != sourcePull && src.kind != sourceMergeRequest},
-			{ID: "open-editor", Title: w.t("menu.open_in_editor"), Detail: selected, Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyO}},
-			{ID: "toggle-sidebar", Title: w.t("menu.toggle_sidebar"), Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyB}},
+			{ID: "open-editor", Title: w.t("menu.open_in_editor"), Detail: selected, Shortcut: sc("open-editor")},
+			{ID: "toggle-sidebar", Title: w.t("menu.toggle_sidebar"), Shortcut: sc("toggle-sidebar")},
 			{ID: "collapse-all", Title: w.t("palette.collapse_all")},
 			{ID: "expand-all", Title: w.t("palette.expand_all")},
 			{ID: "toggle-layout", Title: w.t("palette.toggle_layout"), Detail: layout},
-			{ID: "toggle-wrap", Title: w.t("palette.toggle_wrap"), Detail: wrap, Shortcut: command.Shortcut{Mods: ui.Alt, Key: ui.KeyZ}},
+			{ID: "toggle-wrap", Title: w.t("palette.toggle_wrap"), Detail: wrap, Shortcut: sc("toggle-wrap")},
 			{ID: "toggle-whitespace", Title: w.t("palette.toggle_ws"), Detail: whitespace},
 			{ID: "toggle-ignore-ws", Title: w.t("diff.ignore_whitespace")},
 			{ID: "toggle-expand-unchanged", Title: w.t("palette.toggle_expand_unchanged"), Detail: expandUnchanged},
-			{ID: "font-up", Title: w.t("palette.font_up"), Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyEqual}},
-			{ID: "font-down", Title: w.t("palette.font_down"), Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyMinus}},
-			{ID: "font-reset", Title: w.t("palette.font_reset"), Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.Key0}},
+			{ID: "font-up", Title: w.t("palette.font_up"), Shortcut: sc("font-up")},
+			{ID: "font-down", Title: w.t("palette.font_down"), Shortcut: sc("font-down")},
+			{ID: "font-reset", Title: w.t("palette.font_reset"), Shortcut: sc("font-reset")},
 			{ID: "ct-default", Title: w.t("settings.code_theme") + ": " + w.t("settings.code_theme.default")},
 			{ID: "ct-github", Title: w.t("settings.code_theme") + ": GitHub"},
 			{ID: "ct-catppuccin", Title: w.t("settings.code_theme") + ": Catppuccin"},
 			{ID: "ct-tokyo", Title: w.t("settings.code_theme") + ": Tokyo Night"},
-			{ID: "settings", Title: w.t("menu.settings")},
+			{ID: "settings", Title: w.t("menu.settings"), Shortcut: sc("settings")},
 			{ID: "open-config", Title: w.t("menu.open_config")},
-			{ID: "refresh", Title: w.t("menu.refresh"), Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyR}},
-			{ID: "shortcuts", Title: w.t("menu.shortcuts")},
+			{ID: "refresh", Title: w.t("menu.refresh"), Shortcut: sc("refresh")},
+			{ID: "shortcuts", Title: w.t("menu.shortcuts"), Shortcut: sc("shortcuts")},
 		}
 	}, nil)
 
 	command.Palette(w.cmdState, items, func(id string) {
 		switch id {
 		case "filter":
-			w.switchToFiles()
+			w.focusFileFilter()
 		case "find":
 			w.finding.Set(true)
 		case "global-search":
@@ -501,12 +501,12 @@ func (w *window) sourceDialog() {
 					}
 					ui.Column().Style(s.Gap(6), s.Width(s.Fill)).Children(func() {
 						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-							ui.Text(w.t("palette.base")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Width(42))
+							ui.Text(w.t("palette.base")).Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted), s.Width(42))
 							ui.Select(baseSig, refs).Style(s.Grow(1)).OnChange(updateRangeQuery)
 						})
 						headOpts := append([]string{"HEAD"}, refs...)
 						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-							ui.Text(w.t("palette.head")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Width(42))
+							ui.Text(w.t("palette.head")).Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted), s.Width(42))
 							ui.Select(headSig, headOpts).Style(s.Grow(1)).OnChange(updateRangeQuery)
 						})
 						ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
@@ -517,7 +517,7 @@ func (w *window) sourceDialog() {
 			}, nil)
 
 			ui.Show(func() bool { return w.dialogErr.Get() != "" }, func() {
-				ui.Text(w.dialogErr).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
+				ui.Text(w.dialogErr).Style(s.FontSize(fontBody), s.TextColor(s.Palette.Danger))
 			}, nil)
 
 			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {

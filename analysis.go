@@ -29,14 +29,7 @@ type aiNote struct {
 var runAgent = agent.Run
 
 func (w *window) analysisResult() *agent.Analysis {
-	if w.tab != nil && w.tab.Peek() == 3 {
-		if rt := w.activeAISession(); rt != nil && rt.session != nil && rt.session.Review != nil {
-			if rt.session.Source() == w.source {
-				return rt.session.Review
-			}
-		}
-	}
-	if rt := w.activeReviewForSource(w.source); rt != nil && rt.session != nil {
+	if rt := w.activeReviewForSource(w.source); rt != nil {
 		return rt.session.Review
 	}
 	return nil
@@ -109,23 +102,27 @@ func (w *window) runSessionReview(rt *aiSessionRuntime) {
 		return
 	}
 	src := rt.session.Source()
+	if w.source != src || w.loadingSig.Peek() || w.loadErrSig.Peek() != nil {
+		return
+	}
+	if busy := w.runningForMode(src, aiModeReview); busy != nil {
+		w.showGitRecord(busy, aiModeReview)
+		return
+	}
+	rt = w.prepareRecord(rt, aiModeReview)
 	ag, ok := w.chosenAgent()
 	if !ok {
+		rt.session.Status[aiModeReview] = "failed"
 		rt.reviewJob.err = "No coding agent installed (claude, codex, opencode, pi, or agy)."
-		w.bumpAITick()
+		w.saveAISession(rt)
 		return
 	}
 	files := w.filesSig.Peek()
 	if len(files) == 0 {
+		rt.session.Status[aiModeReview] = "failed"
 		rt.reviewJob.err = w.tPeek("empty.no_changes")
-		w.bumpAITick()
+		w.saveAISession(rt)
 		return
-	}
-	fps := map[string]string{}
-	for _, f := range files {
-		if !f.Directory {
-			fps[f.Path] = f.Fingerprint
-		}
 	}
 	req := w.agentRequest(files)
 	inc, skipped := agent.FilterFilesForAI(req.Files, w.settingsSnapshot().SkipNoiseFiles)
@@ -145,8 +142,12 @@ func (w *window) runSessionReview(rt *aiSessionRuntime) {
 	rt.reviewJob.cancel = cancel
 	rt.reviewJob.agent = ag.Label
 	rt.reviewJob.model = req.Model
-	w.bumpAITick()
+	w.saveAISession(rt)
 
+	started := rt.reviewJob.started
+	current := func() bool {
+		return w.aiSessions[rt.session.ID] == rt && rt.reviewJob.running && rt.reviewJob.started == started
+	}
 	c := w.ctx
 	if c != nil {
 		go func() {
@@ -172,22 +173,32 @@ func (w *window) runSessionReview(rt *aiSessionRuntime) {
 		an, err := runAgent(ctx, ag, req, func(msg string) {
 			if c != nil {
 				c.Post(func() {
+					if !current() {
+						return
+					}
 					rt.reviewJob.progress = msg
 					recordStep(&rt.reviewJob.steps, msg)
 					w.bumpAITick()
 				})
 			}
 		})
+		if err == nil && an == nil {
+			err = errors.New("Agent returned no review result")
+		}
 		done := func() {
+			if !current() {
+				return
+			}
 			rt.reviewJob.running = false
 			rt.reviewJob.cancel = nil
 			if err != nil {
-				if ctx.Err() == nil {
-					rt.reviewJob.err = err.Error()
-				}
+				rt.session.Status[aiModeReview] = "failed"
+				rt.reviewJob.err = err.Error()
+				w.saveAISession(rt)
 			} else {
+				rt.session.Status[aiModeReview] = "succeeded"
+				rt.session.GeneratedAt = time.Now()
 				rt.session.Review = an
-				rt.session.Fingerprints = fps
 				w.saveAISession(rt)
 				if w.source == src {
 					w.rebuildAINotes()
@@ -202,8 +213,7 @@ func (w *window) runSessionReview(rt *aiSessionRuntime) {
 				}
 				if w.tab != nil && w.tab.Peek() != 3 && w.ctx != nil {
 					w.ctx.ToastAction(w.tfPeek("ai.review_done_toast", rt.session.ScopeLabel), w.tPeek("ai.view_in_studio"), func() {
-						w.selectAISession(rt.session.ID)
-						w.aiViewMode.Set(aiModeReview)
+						w.openHistoryRecord(rt, aiModeReview)
 					})
 				}
 			}
@@ -226,7 +236,9 @@ func (w *window) stopSessionReview(rt *aiSessionRuntime) {
 		rt.reviewJob.cancel = nil
 	}
 	rt.reviewJob.running = false
-	w.bumpAITick()
+	rt.session.Status[aiModeReview] = "cancelled"
+	rt.reviewJob.err = w.tPeek("ai.cancelled")
+	w.saveAISession(rt)
 }
 
 func (w *window) agentRequest(files []*fileState) agent.Request {
@@ -314,19 +326,23 @@ func formatFilePatch(f *fileState) string {
 func (w *window) rebuildAINotes() {
 	w.notes = nil
 	w.fileNotes = map[string][]agent.FileNote{}
-	w.noteSel = -1
-	if w.noteSelSig != nil {
-		w.noteSelSig.Set(-1)
-	}
-	an := w.analysisResult()
-	if an == nil {
+	rt := w.preferredRecord(w.source, aiModeReview)
+	if rt == nil || rt.session.Review == nil {
 		return
 	}
+	an := rt.session.Review
+	targets := w.recordFiles(rt)
 	for _, g := range an.Groups {
 		for _, fn := range g.FileNotes {
+			if targets[fn.Path] == nil {
+				continue
+			}
 			w.fileNotes[fn.Path] = append(w.fileNotes[fn.Path], fn)
 		}
 		for _, n := range g.LineNotes {
+			if targets[n.Path] == nil {
+				continue
+			}
 			sd := sideNew
 			if n.Side == "deletions" {
 				sd = sideOld
@@ -351,232 +367,75 @@ func (w *window) fileHasAINote(path string) bool {
 	return false
 }
 
+// 报告序号属于保存的版本。差异导航跳过失效位置，仍用原序号保存选择。
 func (w *window) nextNote(dir int) {
-	if w.tab != nil && w.tab.Peek() == 3 && w.aiViewMode != nil && w.aiViewMode.Peek() == aiModeReview {
-		w.stepReviewFinding(dir)
+	if !w.reviewSurfaceVisible() {
 		return
 	}
-	if len(w.notes) == 0 {
+	rt := w.preferredRecord(w.source, aiModeReview)
+	if rt == nil {
 		return
 	}
-	if w.noteSel < 0 || w.noteSel >= len(w.notes) {
-		if dir >= 0 {
-			w.noteSel = 0
-		} else {
-			w.noteSel = len(w.notes) - 1
+	findings := collectReviewFindings(rt.session.Review)
+	indices := navigableFindings(findings, w.recordFiles(rt))
+	if len(indices) == 0 {
+		return
+	}
+	pos := slices.Index(indices, rt.session.SelectedFinding-1)
+	if pos < 0 && dir < 0 {
+		pos = 0
+	}
+	next := (pos + dir + len(indices)) % len(indices)
+	w.jumpToReviewFinding(rt, findings, indices[next])
+}
+
+func navigableFindings(findings []reviewFinding, files map[string]*fileState) []int {
+	var indices []int
+	for i, item := range findings {
+		if item.canLocate(files[item.path]) {
+			indices = append(indices, i)
 		}
-	} else {
-		w.noteSel = (w.noteSel + dir + len(w.notes)) % len(w.notes)
 	}
-	if w.noteSelSig != nil {
-		w.noteSelSig.Set(w.noteSel)
+	return indices
+}
+
+func (f reviewFinding) canLocate(file *fileState) bool {
+	if file == nil {
+		return false
 	}
-	n := w.notes[w.noteSel]
-	w.jumpToFileSideLine(n.path, n.side, n.line)
+	if f.isFileNote {
+		return true
+	}
+	if file.diffState == nil || f.line < 1 {
+		return false
+	}
+	if f.side == sideOld {
+		return f.line <= len(file.oldLines)
+	}
+	return f.line <= len(file.newLines)
+}
+
+func (f reviewFinding) location() string {
+	if f.line > 0 {
+		return fmt.Sprintf("%s:%d", f.path, f.line)
+	}
+	return f.path
 }
 
 func (w *window) jumpToReviewFinding(rt *aiSessionRuntime, findings []reviewFinding, idx int) {
 	if idx < 0 || idx >= len(findings) {
 		return
 	}
-	if w.aiFindingSelSig != nil {
-		w.aiFindingSelSig.Set(idx + 1)
-	}
-	f := findings[idx]
-	if w.hasFilePath(f.path) {
-		if f.line > 0 {
-			w.jumpToFileSideLine(f.path, f.side, f.line)
-		} else {
-			w.jumpToFileLine(f.path, 0)
-		}
-	}
-}
-
-func (w *window) stepReviewFinding(dir int) {
-	rt := w.activeAISession()
-	if rt == nil || rt.session == nil || rt.session.Review == nil {
+	item := findings[idx]
+	file := w.recordFiles(rt)[item.path]
+	if !item.canLocate(file) {
 		return
 	}
-	if w.sourceSig.Peek() != rt.session.Source() {
-		return
+	rt.session.SelectedFinding = idx + 1
+	if w.gitAnalysisPane.Peek() != 1 {
+		w.saveAISession(rt)
 	}
-	findings := collectReviewFindings(rt.session.Review)
-	if len(findings) == 0 {
-		return
-	}
-	cur := 0
-	if w.aiFindingSelSig != nil {
-		cur = w.aiFindingSelSig.Peek()
-	}
-	var nextIdx int
-	if cur <= 0 || cur > len(findings) {
-		if dir >= 0 {
-			nextIdx = 0
-		} else {
-			nextIdx = len(findings) - 1
-		}
-	} else {
-		nextIdx = (cur - 1 + dir + len(findings)) % len(findings)
-	}
-	w.jumpToReviewFinding(rt, findings, nextIdx)
-}
-
-// pinnedDiffAIBar renders a fixed single-row AI control bar above the Diff ScrollView
-// so AI Review, AI Walkthrough, and bidirectional note navigation are always reachable.
-func (w *window) pinnedDiffAIBar(pal *palette) {
-	ui.Show(func() bool {
-		return len(w.filesSig.Get()) > 0 && w.expandedMD.Get() == nil
-	}, func() {
-		ui.Dynamic(func() {
-			src := w.sourceSig.Get()
-			_ = w.aiTick.Get()
-			_ = w.filesSig.Get()
-			if src.kind == sourcePlan {
-				return
-			}
-			running := w.activeRunningReviewForSource(src)
-			fresh := w.activeReviewForSource(src)
-
-			ui.Row().Style(
-				s.Width(s.Fill),
-				s.Padding(6, 14),
-				s.Gap(8),
-				s.Align(s.Center),
-				s.NoShrink(true),
-				s.Background(pal.headerBg),
-				s.BorderWidth(0, 0, 1, 0),
-				s.BorderColor(pal.cardBorder),
-			).Children(func() {
-				if running != nil {
-					ui.Spinner().Style(s.Width(13), s.Height(13))
-					ui.Text(fmt.Sprintf("%s · %s", running.reviewJob.agent, running.reviewJob.progress)).
-						Style(s.FontSize(12), s.FontWeight(s.Medium), s.Grow(1), s.SingleLine(true))
-					ui.Text(formatElapsed(timeNow().Sub(running.reviewJob.started))).
-						Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-					ui.Button(w.t("ai.view_in_studio")).OnClick(func() {
-						w.selectAISession(running.session.ID)
-						w.aiViewMode.Set(aiModeReview)
-					})
-					ui.Button(w.t("wt.stop")).OnClick(func() { w.stopSessionReview(running) })
-					return
-				}
-
-				if fixRun := w.activeRunningFix(); fixRun != nil {
-					ui.Spinner().Style(s.Width(13), s.Height(13))
-					ui.Text(fmt.Sprintf("%s · %s", fixRun.fixJob.agent, fixRun.fixJob.progress)).
-						Style(s.FontSize(12), s.FontWeight(s.Medium), s.Grow(1), s.SingleLine(true))
-					ui.Text(formatElapsed(timeNow().Sub(fixRun.fixJob.started))).
-						Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-					ui.Button(w.t("ai.view_in_studio")).OnClick(func() {
-						w.selectAISession(fixRun.session.ID)
-						w.aiViewMode.Set(aiModeReview)
-					})
-					ui.Button(w.t("wt.stop")).OnClick(func() { w.stopSessionFix(fixRun) })
-					return
-				}
-
-				if fresh == nil {
-					ui.Icon(iconSparkle).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.Accent), s.NoShrink(true))
-					ui.Text(w.t("ai.quick_bar_hint")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.SingleLine(true), s.MinWidth(0))
-					ui.Button(w.t("git.ai_walkthrough")).OnClick(func() {
-						w.openAIForSource(src, aiModeWalkthrough, true)
-					})
-					ui.PrimaryButton(w.t("toolbar.review_ai")).OnClick(func() {
-						w.openAIForSource(src, aiModeReview, true)
-					})
-					return
-				}
-
-				an := fresh.session.Review
-				noteCount := len(w.notes)
-				crit := an.CriticalFindings()
-				_, changed := w.sessionStaleStatus(fresh)
-
-				ui.Icon(iconSparkle).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.Accent), s.NoShrink(true))
-				ui.Text(w.t("ai.review_title")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Accent), s.NoShrink(true))
-				if crit > 0 {
-					ui.Text(w.tf("ai.critical_count", crit)).Style(s.FontSize(10), s.FontWeight(s.Semibold),
-						s.Padding(1, 6), s.Radius(5), s.Background(pal.delBg), s.TextColor(pal.delText), s.NoShrink(true))
-				}
-				if changed > 0 {
-					ui.Text(w.tf("ai.files_modified_pill", changed)).Style(s.FontSize(10), s.FontWeight(s.Semibold),
-						s.Padding(1, 6), s.Radius(5), s.Background(pal.pill), s.TextColor(pal.ref), s.NoShrink(true))
-				}
-
-				// Show current selected note path:line or summary
-				ui.Dynamic(func() {
-					sel := -1
-					if w.noteSelSig != nil {
-						sel = w.noteSelSig.Get()
-					}
-					if sel >= 0 && sel < len(w.notes) {
-						cur := w.notes[sel]
-						ui.ButtonBase().Label(fmt.Sprintf("%s:%d", cur.path, cur.line)).
-							Style(s.Grow(1), s.MinWidth(0), s.Padding(2, 6), s.Radius(5), s.Hover(s.Background(pal.hover))).
-							OnClick(func() {
-								w.jumpToFileSideLine(cur.path, cur.side, cur.line)
-							}).Children(func() {
-							ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-								ui.Text(fmt.Sprintf("%s:%d", filepathBase(cur.path), cur.line)).
-									Style(s.Font(w.codeFont()), s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Accent), s.NoShrink(true))
-								ui.Text(firstNoteLine(cur.text)).
-									Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-							})
-						})
-					} else {
-						summary := firstNoteLine(an.OverallSummary)
-						if summary == "" {
-							summary = w.tf("ai.notes_count", noteCount)
-						}
-						ui.Text(summary).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.SingleLine(true), s.MinWidth(0))
-					}
-				})
-
-				if noteCount > 0 {
-					ui.Row().Style(s.Gap(3), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-						ui.ButtonBase().Label(w.t("ai.prev_note")).Tooltip(w.t("ai.prev_note") + " (⇧N)").
-							Style(s.Width(24), s.Height(24), s.Radius(6), s.Align(s.Center), s.Justify(s.Center),
-								s.Background(pal.codeBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder), s.Hover(s.Background(pal.hover))).
-							OnClick(func() { w.nextNote(-1) }).
-							Children(func() {
-								ui.Icon(iconChevronLeft).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.Text))
-							})
-						ui.Dynamic(func() {
-							sel := -1
-							if w.noteSelSig != nil {
-								sel = w.noteSelSig.Get()
-							}
-							lbl := fmt.Sprintf("0/%d", noteCount)
-							if sel >= 0 && sel < noteCount {
-								lbl = fmt.Sprintf("%d/%d", sel+1, noteCount)
-							}
-							ui.Text(lbl).Style(s.Font(w.codeFont()), s.FontSize(11), s.FontWeight(s.Semibold),
-								s.TextColor(s.Palette.TextMuted), s.Padding(0, 4), s.NoShrink(true))
-						})
-						ui.ButtonBase().Label(w.t("ai.next_note_short")).Tooltip(w.t("ai.next_note_short") + " (N)").
-							Style(s.Width(24), s.Height(24), s.Radius(6), s.Align(s.Center), s.Justify(s.Center),
-								s.Background(pal.codeBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder), s.Hover(s.Background(pal.hover))).
-							OnClick(func() { w.nextNote(1) }).
-							Children(func() {
-								ui.Icon(iconChevronRight).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.Text))
-							})
-					})
-				}
-				if changed > 0 {
-					ui.Button(w.t("ai.rerun")).OnClick(func() {
-						w.newAISessionForSource(src, aiModeReview, true)
-					})
-				}
-				ui.Button(w.t("git.ai_walkthrough")).OnClick(func() {
-					w.openAIForSource(src, aiModeWalkthrough, true)
-				})
-				ui.Button(w.t("ai.open_studio_short")).OnClick(func() {
-					w.selectAISession(fresh.session.ID)
-					w.aiViewMode.Set(aiModeReview)
-				})
-			})
-		})
-	}, nil)
+	w.revealFileLocation(file, item.side, item.line)
 }
 
 func (w *window) renderAIReviewView(pal *palette, rt *aiSessionRuntime) {
@@ -585,423 +444,279 @@ func (w *window) renderAIReviewView(pal *palette, rt *aiSessionRuntime) {
 	sameSource := w.sourceSig.Peek() == src
 	an := rt.session.Review
 	findings := collectReviewFindings(an)
+	targets := w.recordFiles(rt)
 
 	ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
-		if an != nil && len(findings) > 0 && sameSource {
-			ui.Row().Style(
-				s.Width(s.Fill),
-				s.Padding(6, 16),
-				s.Gap(8),
-				s.Align(s.Center),
-				s.NoShrink(true),
-				s.Background(pal.headerBg),
-				s.BorderWidth(0, 0, 1, 0),
-				s.BorderColor(pal.cardBorder),
-			).Children(func() {
-				ui.Button(w.t("ai.back_to_overview")).OnClick(w.scrollAIReviewToTop)
-
-				ui.Row().Style(s.Gap(3), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-					ui.ButtonBase().Label(w.t("ai.prev_note")).Tooltip(w.t("ai.prev_note") + " (⇧N)").
-						Style(s.Width(24), s.Height(24), s.Radius(6), s.Align(s.Center), s.Justify(s.Center),
-							s.Background(pal.codeBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder), s.Hover(s.Background(pal.hover))).
-						OnClick(func() { w.stepReviewFinding(-1) }).
-						Children(func() {
-							ui.Icon(iconChevronLeft).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.Text))
-						})
-					ui.Dynamic(func() {
-						sel := 0
-						if w.aiFindingSelSig != nil {
-							sel = w.aiFindingSelSig.Get()
-						}
-						ui.Text(fmt.Sprintf("%d/%d", sel, len(findings))).
-							Style(s.Font(w.codeFont()), s.FontSize(11), s.FontWeight(s.Semibold),
-								s.TextColor(s.Palette.TextMuted), s.Padding(0, 4), s.NoShrink(true))
-					})
-					ui.ButtonBase().Label(w.t("ai.next_note_short")).Tooltip(w.t("ai.next_note_short") + " (N)").
-						Style(s.Width(24), s.Height(24), s.Radius(6), s.Align(s.Center), s.Justify(s.Center),
-							s.Background(pal.codeBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder), s.Hover(s.Background(pal.hover))).
-						OnClick(func() { w.stepReviewFinding(1) }).
-						Children(func() {
-							ui.Icon(iconChevronRight).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.Text))
-						})
-				})
-
-				ui.Dynamic(func() {
-					sel := 0
-					if w.aiFindingSelSig != nil {
-						sel = w.aiFindingSelSig.Get()
-					}
-					var active *reviewFinding
-					if sel > 0 && sel <= len(findings) {
-						active = &findings[sel-1]
-					}
-					ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(6), s.Align(s.Center)).Children(func() {
-						ui.ButtonBase().Label(w.t("ai.jump_to_finding")).
-							Style(s.Grow(1), s.MinWidth(0), s.Padding(4, 10), s.Radius(6), s.Background(pal.codeBg),
-								s.BorderWidth(1), s.BorderColor(pal.cardBorder), s.Hover(s.Background(pal.hover))).
-							Menu(func(m *ui.Menu) {
-								m.Item(w.tPeek("ai.back_to_overview")).Checked(sel == 0).OnClick(w.scrollAIReviewToTop)
-								m.Separator()
-								for i, item := range findings {
-									idx := i
-									loc := item.path
-									if item.line > 0 {
-										loc = fmt.Sprintf("%s:%d", filepathBase(item.path), item.line)
-									} else {
-										loc = filepathBase(item.path)
-									}
-									prefix := ""
-									if item.critical {
-										prefix = "[" + w.tPeek("diff.critical") + "] "
-									}
-									lbl := fmt.Sprintf("%d. %s%s — %s", idx+1, prefix, loc, firstNoteLine(item.text))
-									m.Item(lbl).Checked(idx == sel-1).OnClick(func() {
-										w.jumpToReviewFinding(rt, findings, idx)
-									})
-								}
-							}).Children(func() {
-							ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-								if active != nil {
-									if active.critical {
-										ui.Text(w.t("diff.critical")).Style(s.FontSize(10), s.FontWeight(s.Semibold),
-											s.Padding(1, 5), s.Radius(4), s.Background(pal.delBg), s.TextColor(pal.delText), s.NoShrink(true))
-									}
-									loc := filepathBase(active.path)
-									if active.line > 0 {
-										loc = fmt.Sprintf("%s:%d", filepathBase(active.path), active.line)
-									}
-									ui.Text(loc).Style(s.Font(w.codeFont()), s.FontSize(11), s.FontWeight(s.Semibold),
-										s.TextColor(s.Palette.Accent), s.NoShrink(true))
-									ui.Text(firstNoteLine(active.text)).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted),
-										s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-								} else {
-									ui.Text(w.t("ai.jump_to_finding")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted),
-										s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-								}
-								ui.Icon(iconChevronDown).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-							})
-						})
-
-						if active != nil {
-							f := *active
-							loc := f.path
-							if f.line > 0 {
-								loc = fmt.Sprintf("%s:%d", f.path, f.line)
-							}
-							if w.repo != nil {
-								ui.Button(w.t("ai.fix_one")).Disabled(w.anyFixRunning()).OnClick(func() {
-									w.requestAIFix(rt, []agent.FixItem{f.toFixItem()}, loc)
-								})
-							}
-							ui.Button(w.t("ai.copy_note")).OnClick(func() {
-								if c := ui.Current(); c != nil {
-									c.WriteClipboard(formatSingleFindingPrompt(f, rt.session.ScopeLabel, activeLang(w.settingsSnapshot())))
-									c.Toast(w.tPeek("ai.copied_note"))
-								}
-							})
-						}
-					})
-				})
-			})
-		}
-
-		sv := ui.ScrollView().Ref(&w.aiReviewEl)
+		sv := ui.ScrollView()
 		if w.aiReviewScroll != nil {
 			sv.TrackScroll(w.aiReviewScroll)
 		}
 		sv.Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 			ui.Column().Style(s.MaxWidth(1040), s.Width(s.Fill), s.Margin(0, s.AutoMargin), s.Padding(18, 24, 36), s.Gap(14)).Children(func() {
-			// Empty / Ready to start card
-			if rt.session.Review == nil && !rt.reviewJob.running {
-				var fileCount, adds, dels int
-				if sameSource {
-					for _, f := range files {
-						if !f.Directory {
-							fileCount++
-							adds += f.Additions
-							dels += f.Deletions
+				// Empty / Ready to start card
+				if rt.session.Review == nil && !rt.reviewJob.running {
+					var fileCount, adds, dels int
+					if sameSource {
+						for _, f := range files {
+							if !f.Directory {
+								fileCount++
+								adds += f.Additions
+								dels += f.Deletions
+							}
 						}
 					}
-				}
-				ui.Column().Style(s.MaxWidth(580), s.Width(s.Fill), s.Margin(24, s.AutoMargin), s.Padding(28, 32), s.Radius(14), s.Gap(16),
-					s.Background(pal.codeBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder),
-					s.Shadow(s.BoxShadow{Y: 3, Blur: 14, Color: s.RGBA(0, 0, 0, 0.06)})).Children(func() {
-					ui.Row().Style(s.Gap(12), s.Align(s.Center)).Children(func() {
-						ui.Box().Style(s.Width(38), s.Height(38), s.Radius(10), s.Align(s.Center), s.Justify(s.Center),
-							s.Background(s.Palette.Accent.Alpha(0.12)), s.NoShrink(true)).Children(func() {
-							ui.Icon(iconSparkle).Style(s.Width(20), s.Height(20), s.TextColor(s.Palette.Accent))
+					ui.Column().Style(s.MaxWidth(580), s.Width(s.Fill), s.Margin(24, s.AutoMargin), s.Padding(28, 32), s.Radius(radiusLg), s.Gap(16),
+						s.Background(pal.codeBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder),
+						s.Shadow(shadowRaised(pal))).Children(func() {
+						ui.Row().Style(s.Gap(12), s.Align(s.Center)).Children(func() {
+							ui.Box().Style(s.Width(38), s.Height(38), s.Radius(radiusMd), s.Align(s.Center), s.Justify(s.Center),
+								s.Background(s.Palette.Accent.Alpha(0.12)), s.NoShrink(true)).Children(func() {
+								ui.Icon(iconSparkle).Style(s.Width(20), s.Height(20), s.TextColor(s.Palette.Accent))
+							})
+							ui.Column().Style(s.Gap(3), s.Grow(1)).Children(func() {
+								ui.Text(w.t("ai.review_title")).Style(s.FontSize(fontTitle), s.FontWeight(s.Bold))
+								ui.Text(w.t("ai.review_empty_desc")).Style(s.FontSize(fontBody), s.TextColor(s.Palette.TextMuted))
+							})
 						})
-						ui.Column().Style(s.Gap(3), s.Grow(1)).Children(func() {
-							ui.Text(w.t("ai.review_title")).Style(s.FontSize(18), s.FontWeight(s.Bold))
-							ui.Text(w.t("ai.review_empty_desc")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-						})
-					})
 
-					if sameSource && fileCount > 0 {
-						ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(8, 12), s.Radius(8), s.Background(pal.headerBg),
-							s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
-							ui.Text(plural(fileCount, "file")).Style(s.FontSize(12), s.FontWeight(s.Semibold))
-							ui.Textf("+%d", adds).Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(pal.addText))
-							ui.Textf("−%d", dels).Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(pal.delText))
-							ui.Box().Style(s.Grow(1))
-							if w.settingsSnapshot().SkipNoiseFiles {
-								ui.Text(w.t("wt.smart_noise")).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
-							}
-						})
-					} else if sameSource && fileCount == 0 {
-						ui.Row().Style(s.Padding(10, 12), s.Radius(8), s.Gap(10), s.Align(s.Center), s.Background(pal.headerBg),
-							s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
-							ui.Text(w.t("wt.no_uncommitted_hint")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Grow(1))
-							ui.Button(w.t("wt.scope_commits")).OnClick(w.openCommitPicker)
-						})
-					}
-
-					if rt.reviewJob.err != "" {
-						ui.Box().Style(s.Padding(10, 14), s.Radius(8), s.Background(pal.delBg),
-							s.BorderWidth(1), s.BorderColor(pal.delBar.Alpha(0.35))).Children(func() {
-							ui.Text(rt.reviewJob.err).Style(s.FontSize(12), s.TextColor(pal.delText))
-						})
-					}
-
-					ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
-						w.agentMenu()
-						w.modelMenu()
-						ui.Box().Style(s.Grow(1))
-						ui.PrimaryButton(w.t("toolbar.review_ai")).Disabled(!sameSource || fileCount == 0).OnClick(func() {
-							w.runSessionReview(rt)
-						})
-					})
-				})
-				return
-			}
-
-			// Running progress banner
-			if rt.reviewJob.running {
-				ui.Column().Style(s.Padding(14, 16), s.Radius(10), s.Gap(8),
-					s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(s.Palette.Accent.Alpha(0.35))).Children(func() {
-					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-						ui.Spinner().Style(s.Width(14), s.Height(14))
-						ui.Text(fmt.Sprintf("%s · %s", rt.reviewJob.agent, rt.reviewJob.progress)).
-							Style(s.FontSize(13), s.FontWeight(s.Semibold), s.Grow(1))
-						ui.Text(formatElapsed(timeNow().Sub(rt.reviewJob.started))).
-							Style(s.Font(w.codeFont()), s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-						ui.Button(w.t("wt.stop")).OnClick(func() { w.stopSessionReview(rt) })
-					})
-					if len(rt.reviewJob.steps) > 1 {
-						ui.Row().Style(s.Wrap(true), s.Gap(6)).Children(func() {
-							for _, step := range rt.reviewJob.steps {
-								ui.Text(step).Style(s.FontSize(11), s.Padding(2, 7), s.Radius(6),
-									s.Background(pal.pill), s.TextColor(s.Palette.TextMuted))
-							}
-						})
-					}
-				})
-			}
-
-			if rt.reviewJob.err != "" {
-				ui.Box().Style(s.Padding(10, 14), s.Radius(8), s.Background(pal.delBg),
-					s.BorderWidth(1), s.BorderColor(pal.delBar.Alpha(0.35))).Children(func() {
-					ui.Text(rt.reviewJob.err).Style(s.FontSize(12), s.TextColor(pal.delText))
-				})
-			}
-
-			if rt.session.Review == nil {
-				return
-			}
-
-			// Stale notice (never hides saved history!)
-			headChanged, changed := w.sessionStaleStatus(rt)
-			if (headChanged || changed > 0) && !rt.reviewJob.running {
-				msg := w.t("ai.snapshot_head_changed")
-				if !headChanged {
-					msg = w.tf("ai.changed_since", plural(changed, "file"))
-				}
-				ui.Row().Style(s.Padding(8, 12), s.Radius(8), s.Gap(8), s.Align(s.Center), s.Background(pal.pill)).Children(func() {
-					ui.Icon(iconAlert).Style(s.Width(13), s.Height(13), s.TextColor(pal.ref), s.NoShrink(true))
-					ui.Text(msg).Style(s.FontSize(11), s.TextColor(pal.ref), s.Grow(1))
-					if sameSource && len(files) > 0 {
-						ui.Button(w.t("ai.rerun")).OnClick(func() {
-							w.newAISessionForSource(src, aiModeReview, true)
-						})
-					}
-				})
-			}
-
-			// (an and findings already computed above ScrollView)
-			critCount, optCount := 0, 0
-			for _, f := range findings {
-				if f.critical {
-					critCount++
-				} else {
-					optCount++
-				}
-			}
-
-			// Active AI Fix progress banner
-			if rt.fixJob.running {
-				ui.Column().Style(s.Padding(14, 16), s.Radius(cardRadius), s.Gap(8),
-					s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(s.Palette.Accent.Alpha(0.35))).Children(func() {
-					ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-						ui.Spinner().Style(s.Width(14), s.Height(14))
-						ui.Text(fmt.Sprintf("%s · %s", w.tf("ai.fix_running", rt.fixTarget), rt.fixJob.progress)).
-							Style(s.FontSize(13), s.FontWeight(s.Semibold), s.Grow(1))
-						ui.Text(formatElapsed(timeNow().Sub(rt.fixJob.started))).
-							Style(s.Font(w.codeFont()), s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-						ui.Button(w.t("wt.stop")).OnClick(func() { w.stopSessionFix(rt) })
-					})
-					if len(rt.fixJob.steps) > 1 {
-						ui.Row().Style(s.Wrap(true), s.Gap(6)).Children(func() {
-							for _, step := range rt.fixJob.steps {
-								ui.Text(step).Style(s.FontSize(11), s.Padding(2, 7), s.Radius(6),
-									s.Background(pal.pill), s.TextColor(s.Palette.TextMuted))
-							}
-						})
-					}
-				})
-			}
-
-			if rt.fixJob.err != "" {
-				ui.Box().Style(s.Padding(10, 14), s.Radius(8), s.Background(pal.delBg),
-					s.BorderWidth(1), s.BorderColor(pal.delBar.Alpha(0.35))).Children(func() {
-					ui.Text(rt.fixJob.err).Style(s.FontSize(12), s.TextColor(pal.delText))
-				})
-			}
-
-			if rt.fixResult != nil {
-				res := rt.fixResult
-				ui.Column().Style(s.Padding(14, 16), s.Radius(cardRadius), s.Gap(8),
-					s.Background(pal.addBg), s.BorderWidth(1), s.BorderColor(pal.addBar.Alpha(0.4))).Children(func() {
-					ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-						ui.Icon(iconSparkle).Style(s.Width(14), s.Height(14), s.TextColor(pal.addText))
-						ui.Text(w.t("ai.fix_done_title")).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(pal.addText), s.Grow(1))
-						ui.Button(w.t("ai.fix_view_diff")).OnClick(func() {
-							w.openSourceInWorkspace(source{kind: sourceWorkingTree})
-						})
-						if sameSource && len(files) > 0 && !rt.reviewJob.running {
-							ui.Button(w.t("ai.rerun")).OnClick(func() {
-								w.newAISessionForSource(src, aiModeReview, true)
+						if sameSource && fileCount > 0 {
+							ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(8, 12), s.Radius(radiusMd), s.Background(pal.headerBg),
+								s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
+								ui.Text(w.fileCountLabel(fileCount)).Style(s.FontSize(fontBody), s.FontWeight(s.Semibold))
+								ui.Textf("+%d", adds).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(pal.addText))
+								ui.Textf("−%d", dels).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(pal.delText))
+								ui.Box().Style(s.Grow(1))
+								if w.settingsSnapshot().SkipNoiseFiles {
+									ui.Text(w.t("wt.smart_noise")).Style(s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted))
+								}
+							})
+						} else if sameSource && fileCount == 0 {
+							ui.Row().Style(s.Padding(10, 12), s.Radius(radiusMd), s.Gap(10), s.Align(s.Center), s.Background(pal.headerBg),
+								s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
+								ui.Text(w.t("wt.no_uncommitted_hint")).Style(s.FontSize(fontBody), s.TextColor(s.Palette.TextMuted), s.Grow(1))
+								ui.Button(w.t("wt.scope_commits")).OnClick(w.openCommitPicker)
 							})
 						}
-						ui.ButtonBase().Label(w.t("git.dismiss")).Style(s.Padding(2, 6), s.Radius(5), s.Hover(s.Background(pal.hover))).
-							OnClick(func() {
-								rt.fixResult = nil
-								w.bumpAITick()
-							}).Children(func() {
-							ui.Text("×").Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
-						})
-					})
-					markdown.View(res.Summary, w.markdownOptions())
-					if len(res.ChangedFiles) > 0 {
-						ui.Row().Style(s.Wrap(true), s.Gap(6), s.Align(s.Center)).Children(func() {
-							ui.Text(w.t("ai.fix_changed_files")+":").Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted))
-							for _, cp := range res.ChangedFiles {
-								p := cp
-								ui.ButtonBase().Label(p).Style(s.Padding(2, 6), s.Radius(5), s.Background(pal.headerBg),
-									s.BorderWidth(1), s.BorderColor(pal.cardBorder), s.Hover(s.Background(pal.hover))).
-									OnClick(func() {
-										if w.sourceSig.Peek().kind == sourceWorkingTree {
-											w.jumpToFileLine(p, 0)
-										} else {
-											w.openSourceInWorkspace(source{kind: sourceWorkingTree})
-										}
-									}).Children(func() {
-									ui.Text(p).Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(s.Palette.Accent))
-								})
-							}
-						})
-					}
-					if len(res.Skipped) > 0 {
-						ui.Text(w.t("ai.fix_skipped_label")+": "+strings.Join(res.Skipped, "; ")).
-							Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-					}
-					if strings.TrimSpace(res.Verification) != "" {
-						ui.Text(w.t("ai.fix_verification_label")+": "+strings.TrimSpace(res.Verification)).
-							Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-					}
-				})
-			}
 
-			// Review summary card
-			ui.Column().Style(s.Padding(16, 18), s.Radius(cardRadius), s.Gap(10),
-				s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(s.Palette.Accent.Alpha(0.3))).Children(func() {
-				ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-					ui.Icon(iconSparkle).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.Accent))
-					ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
-						ui.Text(w.t("ai.review_title")).Style(s.FontSize(14), s.FontWeight(s.Bold))
-						if an.Agent != "" || critCount > 0 || optCount > 0 {
-							var metaParts []string
-							if an.Agent != "" {
-								metaParts = append(metaParts, an.Agent)
-							}
-							if an.Model != "" {
-								metaParts = append(metaParts, an.Model)
-							}
-							if critCount > 0 {
-								metaParts = append(metaParts, w.tf("ai.critical_count", critCount))
-							}
-							if optCount > 0 {
-								metaParts = append(metaParts, w.tf("ai.optional_count", optCount))
-							}
-							if rt.session.SkippedCount > 0 {
-								metaParts = append(metaParts, w.tf("ai.skipped_gen", rt.session.SkippedCount))
-							}
-							if rt.session.RulesPath != "" {
-								metaParts = append(metaParts, rt.session.RulesPath)
-							}
-							if len(metaParts) > 0 {
-								ui.Text(strings.Join(metaParts, " · ")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-							}
+						if rt.reviewJob.err != "" {
+							ui.Box().Style(s.Padding(10, 14), s.Radius(radiusMd), s.Background(pal.delBg),
+								s.BorderWidth(1), s.BorderColor(pal.delBar.Alpha(0.35))).Children(func() {
+								ui.Text(rt.reviewJob.err).Style(s.FontSize(fontBody), s.TextColor(pal.delText))
+							})
+						}
+
+						ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+							w.agentMenu()
+							w.modelMenu()
+							ui.Box().Style(s.Grow(1))
+							ui.PrimaryButton(func() string {
+								if rt.reviewJob.err != "" {
+									return w.t("ai.retry")
+								}
+								return w.t("toolbar.review_ai")
+							}()).Disabled(!sameSource || fileCount == 0 || !w.analysisReady()).OnClick(func() {
+								w.runSessionReview(rt)
+							})
+						})
+					})
+					return
+				}
+
+				// Running progress banner
+				if rt.reviewJob.running {
+					ui.Column().Style(s.Padding(14, 16), s.Radius(radiusMd), s.Gap(8),
+						s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(s.Palette.Accent.Alpha(0.35))).Children(func() {
+						ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+							ui.Spinner().Style(s.Width(14), s.Height(14))
+							ui.Text(fmt.Sprintf("%s · %s", rt.reviewJob.agent, rt.reviewJob.progress)).
+								Style(s.FontSize(fontSubhead), s.FontWeight(s.Semibold), s.Grow(1))
+							ui.Text(formatElapsed(timeNow().Sub(rt.reviewJob.started))).
+								Style(s.Font(w.codeFont()), s.FontSize(fontBody), s.TextColor(s.Palette.TextMuted))
+							ui.Button(w.t("wt.stop")).OnClick(func() { w.stopSessionReview(rt) })
+						})
+						if len(rt.reviewJob.steps) > 1 {
+							ui.Row().Style(s.Wrap(true), s.Gap(6)).Children(func() {
+								for _, step := range rt.reviewJob.steps {
+									ui.Text(step).Style(s.FontSize(fontSmall), s.Padding(2, 7), s.Radius(radiusSm),
+										s.Background(pal.pill), s.TextColor(s.Palette.TextMuted))
+								}
+							})
 						}
 					})
-					if !rt.reviewJob.running {
-						w.agentMenu()
-						w.modelMenu()
-						if w.repo != nil && len(findings) > 0 {
-							busy := w.anyFixRunning()
-							if critCount > 0 {
-								critItems := fixItemsFromFindings(findings, true)
-								ui.PrimaryButton(w.tf("ai.fix_critical", critCount)).Disabled(busy).OnClick(func() {
-									w.requestAIFix(rt, critItems, w.tfPeek("ai.critical_count", critCount))
-								})
-							} else {
-								allItems := fixItemsFromFindings(findings, false)
-								ui.Button(w.tf("ai.fix_all", len(allItems))).Disabled(busy).OnClick(func() {
-									w.requestAIFix(rt, allItems, rt.session.ScopeLabel)
+				}
+
+				if rt.reviewJob.err != "" {
+					ui.Box().Style(s.Padding(10, 14), s.Radius(radiusMd), s.Background(pal.delBg),
+						s.BorderWidth(1), s.BorderColor(pal.delBar.Alpha(0.35))).Children(func() {
+						ui.Text(rt.reviewJob.err).Style(s.FontSize(fontBody), s.TextColor(pal.delText))
+					})
+				}
+
+				if rt.session.Review == nil {
+					return
+				}
+
+				// Stale notice (never hides saved history!)
+				headChanged, changed := w.sessionStaleStatus(rt)
+				if (headChanged || changed > 0) && !rt.reviewJob.running {
+					msg := w.t("ai.snapshot_head_changed")
+					if !headChanged {
+						msg = w.tf("ai.changed_since", w.fileCountLabel(changed))
+					}
+					ui.Row().Style(s.Padding(8, 12), s.Radius(radiusMd), s.Gap(8), s.Align(s.Center), s.Background(pal.pill)).Children(func() {
+						ui.Icon(iconAlert).Style(s.Width(13), s.Height(13), s.TextColor(pal.ref), s.NoShrink(true))
+						ui.Text(msg).Style(s.FontSize(fontSmall), s.TextColor(pal.ref), s.Grow(1))
+
+					})
+				}
+
+				// (an and findings already computed above ScrollView)
+				critCount, optCount := 0, 0
+				for _, f := range findings {
+					if f.critical {
+						critCount++
+					} else {
+						optCount++
+					}
+				}
+
+				// Active AI Fix progress banner
+				if rt.fixJob.running {
+					ui.Column().Style(s.Padding(14, 16), s.Radius(radiusLg), s.Gap(8),
+						s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(s.Palette.Accent.Alpha(0.35))).Children(func() {
+						ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+							ui.Spinner().Style(s.Width(14), s.Height(14))
+							ui.Text(fmt.Sprintf("%s · %s", w.tf("ai.fix_running", rt.fixTarget), rt.fixJob.progress)).
+								Style(s.FontSize(fontSubhead), s.FontWeight(s.Semibold), s.Grow(1))
+							ui.Text(formatElapsed(timeNow().Sub(rt.fixJob.started))).
+								Style(s.Font(w.codeFont()), s.FontSize(fontBody), s.TextColor(s.Palette.TextMuted))
+							ui.Button(w.t("wt.stop")).OnClick(func() { w.stopSessionFix(rt) })
+						})
+						if len(rt.fixJob.steps) > 1 {
+							ui.Row().Style(s.Wrap(true), s.Gap(6)).Children(func() {
+								for _, step := range rt.fixJob.steps {
+									ui.Text(step).Style(s.FontSize(fontSmall), s.Padding(2, 7), s.Radius(radiusSm),
+										s.Background(pal.pill), s.TextColor(s.Palette.TextMuted))
+								}
+							})
+						}
+					})
+				}
+
+				if rt.fixJob.err != "" {
+					ui.Box().Style(s.Padding(10, 14), s.Radius(radiusMd), s.Background(pal.delBg),
+						s.BorderWidth(1), s.BorderColor(pal.delBar.Alpha(0.35))).Children(func() {
+						ui.Text(rt.fixJob.err).Style(s.FontSize(fontBody), s.TextColor(pal.delText))
+					})
+				}
+
+				if rt.fixResult != nil {
+					res := rt.fixResult
+					ui.Column().Style(s.Padding(14, 16), s.Radius(radiusLg), s.Gap(8),
+						s.Background(pal.addBg), s.BorderWidth(1), s.BorderColor(pal.addBar.Alpha(0.4))).Children(func() {
+						ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+							ui.Icon(iconSparkle).Style(s.Width(14), s.Height(14), s.TextColor(pal.addText))
+							ui.Text(w.t("ai.fix_done_title")).Style(s.FontSize(fontSubhead), s.FontWeight(s.Bold), s.TextColor(pal.addText), s.Grow(1))
+							ui.Button(w.t("ai.fix_view_diff")).OnClick(func() {
+								w.openSourceInWorkspace(source{kind: sourceWorkingTree})
+							})
+							if sameSource && len(files) > 0 && !rt.reviewJob.running {
+								ui.Button(w.t("ai.rerun")).OnClick(func() {
+									w.newAISessionForSource(src, aiModeReview, true)
 								})
 							}
+							ui.ButtonBase().Label(w.t("git.dismiss")).Style(s.Padding(2, 6), s.Radius(radiusSm), s.Hover(s.Background(pal.hover))).
+								OnClick(func() {
+									rt.fixResult = nil
+									w.bumpAITick()
+								}).Children(func() {
+								ui.Text("×").Style(s.FontSize(fontSubhead), s.TextColor(s.Palette.TextMuted))
+							})
+						})
+						markdown.View(res.Summary, w.markdownOptions())
+						if len(res.ChangedFiles) > 0 {
+							ui.Row().Style(s.Wrap(true), s.Gap(6), s.Align(s.Center)).Children(func() {
+								ui.Text(w.t("ai.fix_changed_files")+":").Style(s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted))
+								for _, cp := range res.ChangedFiles {
+									p := cp
+									ui.ButtonBase().Label(p).Style(s.Padding(2, 6), s.Radius(radiusSm), s.Background(pal.headerBg),
+										s.BorderWidth(1), s.BorderColor(pal.cardBorder), s.Hover(s.Background(pal.hover))).
+										OnClick(func() {
+											if w.sourceSig.Peek().kind == sourceWorkingTree {
+												w.jumpToFileLine(p, 0)
+											} else {
+												w.openSourceInWorkspace(source{kind: sourceWorkingTree})
+											}
+										}).Children(func() {
+										ui.Text(p).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(s.Palette.Accent))
+									})
+								}
+							})
 						}
-						ui.Button(w.t("ai.copy_for_ai")).OnClick(func() {
-							st := w.settingsSnapshot()
-							txt := formatAnalysisForAI(an, rt.session.ScopeLabel, st.ReviewCommentsPrefix, activeLang(st), rt.findingFilter == 1)
-							if c := ui.Current(); c != nil {
-								c.WriteClipboard(txt)
-								if rt.findingFilter == 1 {
-									c.Toast(w.tPeek("ai.copied_critical"))
-								} else {
-									c.Toast(w.tPeek("ai.copied_review"))
+						if len(res.Skipped) > 0 {
+							ui.Text(w.t("ai.fix_skipped_label")+": "+strings.Join(res.Skipped, "; ")).
+								Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted))
+						}
+						if strings.TrimSpace(res.Verification) != "" {
+							ui.Text(w.t("ai.fix_verification_label")+": "+strings.TrimSpace(res.Verification)).
+								Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted))
+						}
+					})
+				}
+
+				// Review summary card
+				ui.Column().Style(s.Padding(16, 18), s.Radius(radiusLg), s.Gap(10),
+					s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
+					ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
+						ui.Icon(iconSparkle).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.Accent))
+						ui.Column().Style(s.Grow(1), s.MinWidth(180), s.Gap(2)).Children(func() {
+							ui.Text(w.t("ai.review_title")).Style(s.FontSize(fontSubhead), s.FontWeight(s.Bold))
+							if an.Agent != "" || critCount > 0 || optCount > 0 {
+								var metaParts []string
+								if an.Agent != "" {
+									metaParts = append(metaParts, an.Agent)
+								}
+								if an.Model != "" {
+									metaParts = append(metaParts, an.Model)
+								}
+								if critCount > 0 {
+									metaParts = append(metaParts, w.tf("ai.critical_count", critCount))
+								}
+								if optCount > 0 {
+									metaParts = append(metaParts, w.tf("ai.optional_count", optCount))
+								}
+								if rt.session.SkippedCount > 0 {
+									metaParts = append(metaParts, w.tf("ai.skipped_gen", rt.session.SkippedCount))
+								}
+								if rt.session.RulesPath != "" {
+									metaParts = append(metaParts, rt.session.RulesPath)
+								}
+								if len(metaParts) > 0 {
+									ui.Text(strings.Join(metaParts, " · ")).Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted))
 								}
 							}
 						})
-						ui.Button(w.t("ai.rerun")).Disabled(!sameSource || len(files) == 0).OnClick(func() {
-							if rt.session.Review != nil {
-								w.newAISessionForSource(src, aiModeReview, true)
-							} else {
-								w.runSessionReview(rt)
+						if !rt.reviewJob.running {
+							if w.repo != nil && len(findings) > 0 {
+								busy := w.anyFixRunning()
+								if critCount > 0 {
+									critItems := fixItemsFromFindings(findings, true)
+									ui.PrimaryButton(w.tf("ai.fix_critical", critCount)).Disabled(busy).OnClick(func() {
+										w.requestAIFix(rt, critItems, w.tfPeek("ai.critical_count", critCount))
+									})
+								} else {
+									allItems := fixItemsFromFindings(findings, false)
+									ui.Button(w.tf("ai.fix_all", len(allItems))).Disabled(busy).OnClick(func() {
+										w.requestAIFix(rt, allItems, rt.session.ScopeLabel)
+									})
+								}
 							}
-						})
-					}
-					ui.Button(func() string {
-						if rt.reviewFolded {
-							return w.t("ai.expand")
 						}
-						return w.t("ai.fold")
-					}).OnClick(func() {
-						rt.reviewFolded = !rt.reviewFolded
-						w.bumpAITick()
 					})
-				})
 
-				if !rt.reviewFolded {
+					if len(findings) == 0 {
+						ui.Text(w.t("ai.no_findings")).Style(s.FontSize(fontBody), s.FontWeight(s.Semibold))
+					}
 					markdown.View(an.OverallSummary, w.markdownOptions())
 					if len(findings) > 0 {
 						if critCount > 0 && optCount > 0 {
@@ -1018,7 +733,7 @@ func (w *window) renderAIReviewView(pal *palette, rt *aiSessionRuntime) {
 									o := opt
 									active := rt.findingFilter == o.val
 									pill := ui.ButtonBase().Label(o.label).
-										Style(s.Padding(3, 9), s.Radius(6), s.Hover(s.Background(pal.hover))).
+										Style(s.Padding(3, 9), s.Radius(radiusSm), s.Hover(s.Background(pal.hover))).
 										OnClick(func() {
 											rt.findingFilter = o.val
 											w.bumpAITick()
@@ -1035,7 +750,7 @@ func (w *window) renderAIReviewView(pal *palette, rt *aiSessionRuntime) {
 											col = s.Palette.Accent
 											wt = s.Semibold
 										}
-										ui.Text(o.label).Style(s.FontSize(11), s.FontWeight(wt), s.TextColor(col))
+										ui.Text(o.label).Style(s.FontSize(fontSmall), s.FontWeight(wt), s.TextColor(col))
 									})
 								}
 							})
@@ -1065,49 +780,37 @@ func (w *window) renderAIReviewView(pal *palette, rt *aiSessionRuntime) {
 							for i := 0; i < limit; i++ {
 								origIdx := filtered[i].idx
 								f := filtered[i].f
-								loc := f.path
-								if f.line > 0 {
-									loc = fmt.Sprintf("%s:%d", f.path, f.line)
-								}
-								ui.Column().Style(s.Width(s.Fill), s.Padding(8, 10), s.Radius(8), s.Gap(4),
+								loc := f.location()
+								canLocate := f.canLocate(targets[f.path])
+								ui.Column().Style(s.Width(s.Fill), s.Padding(8, 10), s.Radius(radiusMd), s.Gap(4),
 									s.Background(pal.pill), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
-									ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+									ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
 										if f.critical {
-											ui.Text(w.t("diff.critical")).Style(s.FontSize(10), s.FontWeight(s.Semibold), s.Padding(1, 5), s.Radius(4),
+											ui.Text(w.t("diff.critical")).Style(s.FontSize(fontMicro), s.FontWeight(s.Semibold), s.Padding(1, 5), s.Radius(radiusXs),
 												s.Background(pal.delBg), s.TextColor(pal.delText), s.NoShrink(true))
 										} else if f.isFileNote {
-											ui.Text(w.t("ai.file_note_badge")).Style(s.FontSize(10), s.FontWeight(s.Semibold), s.Padding(1, 5), s.Radius(4),
+											ui.Text(w.t("ai.file_note_badge")).Style(s.FontSize(fontMicro), s.FontWeight(s.Semibold), s.Padding(1, 5), s.Radius(radiusXs),
 												s.Background(pal.headerBg), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 										} else {
-											ui.Text(w.t("ai.note_badge")).Style(s.FontSize(10), s.FontWeight(s.Semibold), s.Padding(1, 5), s.Radius(4),
+											ui.Text(w.t("ai.note_badge")).Style(s.FontSize(fontMicro), s.FontWeight(s.Semibold), s.Padding(1, 5), s.Radius(radiusXs),
 												s.Background(pal.headerBg), s.TextColor(s.Palette.Accent), s.NoShrink(true))
 										}
-										ui.ButtonBase().Label(loc).
-											Style(s.Padding(1, 4), s.Radius(4), s.Hover(s.Background(pal.hover))).
-											OnClick(func() {
-												if sameSource && w.hasFilePath(f.path) {
-													w.jumpToReviewFinding(rt, findings, origIdx)
-												}
-											}).Children(func() {
-											ui.Text(loc).
-												Style(s.Font(w.codeFont()), s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Accent), s.NoShrink(true))
-										})
+										if canLocate {
+											ui.ButtonBase().Label(w.t("ai.open_in_diff")+" · "+loc).Tooltip(w.t("ai.open_in_diff")).
+												Style(s.MinWidth(0), s.Padding(3, 4), s.Radius(radiusXs), s.Hover(s.Background(pal.hover))).
+												OnClick(func() { w.jumpToReviewFinding(rt, findings, origIdx) }).Children(func() {
+												ui.Text(loc+" ↗").Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Accent), s.SingleLine(true))
+											})
+										} else {
+											ui.Text(loc).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+											ui.Text(w.t("ai.location_unavailable")).Style(s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted))
+										}
 										if strings.TrimSpace(f.groupLabel) != "" {
-											ui.Text(f.groupLabel).Style(s.FontSize(10), s.Padding(1, 5), s.Radius(4),
+											ui.Text(f.groupLabel).Style(s.FontSize(fontMicro), s.Padding(1, 5), s.Radius(radiusXs),
 												s.Background(pal.headerBg), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 										}
 										ui.Box().Style(s.Grow(1))
-										if w.repo != nil {
-											ui.Button(w.t("ai.fix_one")).Disabled(w.anyFixRunning()).OnClick(func() {
-												w.requestAIFix(rt, []agent.FixItem{f.toFixItem()}, loc)
-											})
-										}
-										ui.Button(w.t("ai.copy_note")).OnClick(func() {
-											if c := ui.Current(); c != nil {
-												c.WriteClipboard(formatSingleFindingPrompt(f, rt.session.ScopeLabel, activeLang(w.settingsSnapshot())))
-												c.Toast(w.tPeek("ai.copied_note"))
-											}
-										})
+										w.findingActionsMenu(pal, rt, f)
 									})
 									markdown.View(f.text, w.markdownOptions())
 								})
@@ -1124,36 +827,9 @@ func (w *window) renderAIReviewView(pal *palette, rt *aiSessionRuntime) {
 							}
 						})
 					}
-				}
-			})
+				})
 
-			// Render AI-grouped diff cards directly below for seamless inspection
-			if sameSource && len(files) > 0 {
-				if len(w.groups) > 0 {
-					for gi, g := range w.groups {
-						var members []int
-						for fi := range files {
-							if files[fi].group == gi {
-								members = append(members, fi)
-							}
-						}
-						if len(members) == 0 {
-							continue
-						}
-						w.groupHeaderCard(gi, g, members)
-						for _, fi := range members {
-							w.fileCard(fi, files[fi])
-						}
-					}
-				} else {
-					for fi, f := range files {
-						if !f.Directory {
-							w.fileCard(fi, f)
-						}
-					}
-				}
-			}
-		})
+			})
 		})
 	})
 }
@@ -1438,6 +1114,10 @@ func (w *window) runSessionFix(rt *aiSessionRuntime, items []agent.FixItem, targ
 	rt.fixJob.cancel = cancel
 	rt.fixJob.agent = ag.Label
 	rt.fixJob.model = req.Model
+	started := rt.fixJob.started
+	current := func() bool {
+		return w.aiSessions[rt.session.ID] == rt && rt.fixJob.running && rt.fixJob.started == started
+	}
 	rt.fixTarget = targetLabel
 	rt.fixResult = nil
 	w.bumpAITick()
@@ -1462,7 +1142,7 @@ func (w *window) runSessionFix(rt *aiSessionRuntime, items []agent.FixItem, targ
 		defer cancel()
 		res, err := agent.Fix(ctx, ag, req, func(msg string) {
 			w.postWork(func() {
-				if rt.fixJob.cancel == nil {
+				if !current() {
 					return
 				}
 				rt.fixJob.progress = msg
@@ -1471,6 +1151,9 @@ func (w *window) runSessionFix(rt *aiSessionRuntime, items []agent.FixItem, targ
 			})
 		})
 		w.postWork(func() {
+			if !current() {
+				return
+			}
 			rt.fixJob.running = false
 			rt.fixJob.cancel = nil
 			rt.fixJob.progress = ""
@@ -1506,44 +1189,44 @@ func (w *window) stopSessionFix(rt *aiSessionRuntime) {
 	w.bumpAITick()
 }
 
+func (w *window) findingActionsMenu(pal *palette, rt *aiSessionRuntime, f reviewFinding) {
+	loc := f.location()
+	roostMoreMenu(pal, w.t("ai.finding_actions")+" · "+loc, func(m *ui.Menu) {
+		if w.repo != nil {
+			m.Item(w.tPeek("ai.fix_one")).Disabled(w.anyFixRunning()).OnClick(func() {
+				w.requestAIFix(rt, []agent.FixItem{f.toFixItem()}, loc)
+			})
+		}
+		m.Item(w.tPeek("ai.copy_note")).OnClick(func() {
+			c := ui.Current()
+			c.WriteClipboard(formatSingleFindingPrompt(f, rt.session.ScopeLabel, activeLang(w.settingsSnapshot())))
+			c.Toast(w.tPeek("ai.copied_note"))
+		})
+	})
+}
+
 func (w *window) aiNoteCard(n *aiNote) {
 	pal := paletteFor(ui.Current().Theme())
 	border := s.Palette.Accent.Alpha(0.35)
 	if n.critical {
 		border = pal.delBar.Alpha(0.45)
 	}
-	ui.Column().Style(s.Padding(8, 12), s.Radius(8), s.Gap(4),
+	ui.Column().Style(s.Padding(8, 12), s.Radius(radiusMd), s.Gap(4),
 		s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(border)).Children(func() {
 		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 			ui.Icon(iconSparkle).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.Accent))
-			ui.Text(w.t("ai.note")).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Accent))
+			ui.Text(w.t("ai.note")).Style(s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Accent))
 			if n.critical {
-				ui.Text(w.t("diff.critical")).Style(s.FontSize(10), s.FontWeight(s.Semibold), s.TextColor(pal.delText))
+				ui.Text(w.t("diff.critical")).Style(s.FontSize(fontMicro), s.FontWeight(s.Semibold), s.TextColor(pal.delText))
 			}
 			if w.fileChangedSinceReview(n.path) {
-				ui.Text(w.t("ai.file_modified_badge")).Style(s.FontSize(9), s.FontWeight(s.Semibold),
-					s.Padding(1, 5), s.Radius(4), s.Background(pal.pill), s.TextColor(pal.ref))
+				ui.Text(w.t("ai.file_modified_badge")).Style(s.FontSize(fontMicro), s.FontWeight(s.Semibold),
+					s.Padding(1, 5), s.Radius(radiusXs), s.Background(pal.pill), s.TextColor(pal.ref))
 			}
 			ui.Box().Style(s.Grow(1))
-			if w.repo != nil {
-				if rt := w.activeReviewForSource(w.sourceSig.Peek()); rt != nil {
-					ui.Button(w.t("ai.fix_one")).Disabled(w.anyFixRunning()).OnClick(func() {
-						f := reviewFinding{path: n.path, side: n.side, line: n.line, text: n.text, critical: n.critical}
-						loc := n.path
-						if n.line > 0 {
-							loc = fmt.Sprintf("%s:%d", n.path, n.line)
-						}
-						w.requestAIFix(rt, []agent.FixItem{f.toFixItem()}, loc)
-					})
-				}
+			if rt := w.preferredRecord(w.source, aiModeReview); rt != nil {
+				w.findingActionsMenu(pal, rt, reviewFinding{path: n.path, side: n.side, line: n.line, text: n.text, critical: n.critical})
 			}
-			ui.Button(w.t("ai.copy_note")).OnClick(func() {
-				if c := ui.Current(); c != nil {
-					f := reviewFinding{path: n.path, side: n.side, line: n.line, text: n.text, critical: n.critical}
-					c.WriteClipboard(formatSingleFindingPrompt(f, w.sourceScopeLabel(w.sourceSig.Peek()), activeLang(w.settingsSnapshot())))
-					c.Toast(w.tPeek("ai.copied_note"))
-				}
-			})
 		})
 		markdown.View(n.text, w.markdownOptions())
 	})
@@ -1632,27 +1315,29 @@ func (w *window) agentMenu() {
 	} else if len(installed) > 0 {
 		label = installed[0].Label
 	}
-	ui.MenuButton(label, func(m *ui.Menu) {
-		autoLabel := w.t("settings.ai_agent.auto")
-		if len(installed) > 0 {
-			autoLabel = w.t("settings.ai_agent.auto") + " (" + installed[0].Label + ")"
+	ui.MenuButton(label, func(m *ui.Menu) { w.agentMenuItems(m, installed, known) }).Tooltip(w.t("ai.choose_agent"))
+}
+
+func (w *window) agentMenuItems(m *ui.Menu, installed []agent.Agent, known bool) {
+	autoLabel := w.t("settings.ai_agent.auto")
+	if len(installed) > 0 {
+		autoLabel = w.t("settings.ai_agent.auto") + " (" + installed[0].Label + ")"
+	}
+	m.Item(autoLabel).Checked(w.settingsSnapshot().AIAgent == "").OnClick(func() {
+		cfg.Update(func(s *Settings) { s.AIAgent, s.AIModel = "", "" })
+	})
+	m.Separator()
+	for _, a := range agent.All {
+		ag := a
+		missing := known && !slices.Contains(installed, ag)
+		item := ag.Label
+		if missing {
+			item += " (not installed)"
 		}
-		m.Item(autoLabel).Checked(w.settingsSnapshot().AIAgent == "").OnClick(func() {
-			cfg.Update(func(s *Settings) { s.AIAgent, s.AIModel = "", "" })
+		m.Item(item).Checked(w.settingsSnapshot().AIAgent == ag.Name).Disabled(missing).OnClick(func() {
+			cfg.Update(func(s *Settings) { s.AIAgent, s.AIModel = ag.Name, "" })
 		})
-		m.Separator()
-		for _, a := range agent.All {
-			ag := a
-			missing := known && !slices.Contains(installed, ag)
-			item := ag.Label
-			if missing {
-				item += " (not installed)"
-			}
-			m.Item(item).Checked(w.settingsSnapshot().AIAgent == ag.Name).Disabled(missing).OnClick(func() {
-				cfg.Update(func(s *Settings) { s.AIAgent, s.AIModel = ag.Name, "" })
-			})
-		}
-	}).Tooltip(w.t("ai.choose_agent"))
+	}
 }
 
 func (w *window) modelMenu() {
@@ -1670,34 +1355,49 @@ func (w *window) modelMenu() {
 	if chosen != "" {
 		label = modelName(chosen, list.models)
 	}
-	setModel := func(id string) { cfg.Update(func(s *Settings) { s.AIModel = id }) }
-	ui.MenuButton(label, func(m *ui.Menu) {
-		def := "Default"
-		if list.def != "" {
-			def += " (" + list.def + ")"
-		}
-		m.Item(def).Checked(chosen == "").OnClick(func() { setModel("") })
-		m.Separator()
-		if chosen != "" && !slices.ContainsFunc(list.models, func(md agent.Model) bool { return md.ID == chosen }) {
-			m.Item(chosen).Checked(true)
-		}
-		switch {
-		case !list.done:
-			m.Item(w.t("ai.loading_models")).Disabled(true)
-			return
-		case list.err != nil:
-			msg := firstNoteLine(list.err.Error())
-			if len(msg) > 80 {
-				msg = msg[:80] + "…"
-			}
-			m.Item(msg).Disabled(true)
-			return
-		}
-		modelItems(m, list.models, func(m *ui.Menu, lbl, id string) {
-			modelID := id
-			m.Item(lbl).Checked(chosen == modelID).OnClick(func() { setModel(modelID) })
+	ui.MenuButton(label, func(m *ui.Menu) { w.modelMenuItems(m, list, chosen) }).Tooltip(func() string { return w.tf("ai.model_tooltip", cmp.Or(chosen, cmp.Or(list.def, a.Label))) })
+}
+
+func (w *window) analysisModelOptions(m *ui.Menu) {
+	m.Submenu(w.tPeek("ai.choose_agent"), func(sub *ui.Menu) {
+		installed, known := installedAgents()
+		w.agentMenuItems(sub, installed, known)
+	})
+	if a, ok := w.chosenAgent(); ok && w.repo != nil {
+		m.Submenu(w.tPeek("settings.ai_model"), func(sub *ui.Menu) {
+			w.modelMenuItems(sub, modelsOf(a, w.repo.Root), w.settingsSnapshot().AIModel)
 		})
-	}).Tooltip("Model: " + cmp.Or(chosen, cmp.Or(list.def, a.Label+"'s default")))
+	}
+}
+
+func (w *window) modelMenuItems(m *ui.Menu, list agentModels, chosen string) {
+	setModel := func(id string) { cfg.Update(func(s *Settings) { s.AIModel = id }) }
+	def := "Default"
+	if list.def != "" {
+		def += " (" + list.def + ")"
+	}
+	m.Item(def).Checked(chosen == "").OnClick(func() { setModel("") })
+	m.Separator()
+	if chosen != "" && !slices.ContainsFunc(list.models, func(md agent.Model) bool { return md.ID == chosen }) {
+		m.Item(chosen).Checked(true)
+	}
+	switch {
+	case !list.done:
+		m.Item(w.t("ai.loading_models")).Disabled(true)
+		return
+	case list.err != nil:
+		msg := firstNoteLine(list.err.Error())
+		if len(msg) > 80 {
+			msg = msg[:80] + "…"
+		}
+		m.Item(msg).Disabled(true)
+		return
+	}
+	modelItems(m, list.models, func(m *ui.Menu, lbl, id string) {
+		modelID := id
+		m.Item(lbl).Checked(chosen == modelID).OnClick(func() { setModel(modelID) })
+	})
+
 }
 
 func modelName(id string, models []agent.Model) string {

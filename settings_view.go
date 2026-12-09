@@ -26,11 +26,11 @@ func (w *window) settingsDialog() {
 			s.Width(760),
 			s.Height(580),
 			s.Padding(0),
-			s.Radius(14),
+			s.Radius(radiusLg),
 			s.Background(pal.codeBg),
 			s.BorderWidth(1),
 			s.BorderColor(pal.cardBorder),
-			s.Shadow(s.BoxShadow{Y: 14, Blur: 36, Color: s.RGBA(14, 20, 48, 0.24)}),
+			s.Shadow(shadowDialog(pal)),
 		).Children(func() {
 			// Header
 			ui.Row().Style(
@@ -39,13 +39,7 @@ func (w *window) settingsDialog() {
 				s.BorderWidth(0, 0, 1, 0),
 				s.BorderColor(pal.cardBorder),
 			).Children(func() {
-				ui.Icon(iconSettings).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.Accent))
-				ui.Box().Style(s.Width(8))
-				ui.Text(func() string { return w.t("settings.title") }).
-					Style(s.FontSize(15), s.FontWeight(s.Bold), s.Grow(1))
-				ui.Button(func() string { return w.t("settings.close") }).OnClick(func() {
-					w.settingsOpen.Set(false)
-				})
+				roostDialogHeader(pal, iconSettings, func() string { return w.t("settings.title") }, func() { w.settingsOpen.Set(false) })
 			})
 
 			// Body: left nav rail + right scrollable content
@@ -75,7 +69,7 @@ func (w *window) settingsDialog() {
 						ui.ButtonBase().Label(lbl).Style(
 							s.Width(s.Fill),
 							s.Padding(8, 10),
-							s.Radius(7),
+							s.Radius(radiusSm),
 							s.Align(s.Center),
 							s.Background(func() s.Color {
 								if w.settingsTab.Get() == i {
@@ -88,7 +82,7 @@ func (w *window) settingsDialog() {
 							w.settingsTab.Set(i)
 						}).Children(func() {
 							ui.Text(lbl).Style(
-								s.FontSize(12),
+								s.FontSize(fontBody),
 								s.SingleLine(true),
 								s.FontWeight(func() s.Weight {
 									if w.settingsTab.Get() == i {
@@ -142,7 +136,7 @@ func (w *window) settingsDialog() {
 					openConfig()
 				})
 				ui.Box().Style(s.Grow(1))
-				ui.PrimaryButton(func() string { return w.t("settings.close") }).OnClick(func() {
+				ui.Button(func() string { return w.t("settings.close") }).OnClick(func() {
 					w.settingsOpen.Set(false)
 				})
 			})
@@ -152,7 +146,7 @@ func (w *window) settingsDialog() {
 
 func (w *window) settingRow(label string, control func()) {
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
-		ui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.SingleLine(true), s.NoShrink(true), s.Grow(1))
+		ui.Text(label).Style(s.FontSize(fontBody), s.FontWeight(s.Medium), s.SingleLine(true), s.NoShrink(true), s.Grow(1))
 		control()
 	})
 }
@@ -225,7 +219,7 @@ func (w *window) settingsAppearanceTab(pal *palette, st Settings) {
 	}
 	ctSig := ui.NewSignal(ctIdx)
 	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-		ui.Text(w.t("settings.code_theme")).Style(s.FontSize(12), s.FontWeight(s.Medium))
+		ui.Text(w.t("settings.code_theme")).Style(s.FontSize(fontBody), s.FontWeight(s.Medium))
 		ui.Segmented(ctSig, w.t("settings.code_theme.default"), "GitHub", "Catppuccin", "Tokyo Night").OnChange(func() {
 			idx := ctSig.Peek()
 			if idx < 0 || idx >= len(presets) {
@@ -247,7 +241,7 @@ func (w *window) settingsAppearanceTab(pal *palette, st Settings) {
 	}
 	customSig := ui.NewSignal(customVal)
 	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-		ui.Text(w.t("settings.code_theme.custom")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+		ui.Text(w.t("settings.code_theme.custom")).Style(s.FontSize(fontBody), s.TextColor(s.Palette.TextMuted))
 		ui.Row().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
 			ui.TextInput(customSig).Placeholder("/path/to/theme.json").Style(s.Grow(1))
 			ui.Button(w.t("settings.apply")).OnClick(func() {
@@ -274,19 +268,19 @@ func (w *window) settingsAppearanceTab(pal *palette, st Settings) {
 	ui.Column().Style(
 		s.Width(s.Fill),
 		s.Padding(12),
-		s.Radius(8),
+		s.Radius(radiusMd),
 		s.Gap(4),
 		s.Background(et.Background),
 		s.BorderWidth(1),
 		s.BorderColor(pal.cardBorder),
 	).Children(func() {
-		ui.Text(w.t("settings.code_theme.preview")).Style(s.FontSize(10), s.TextColor(previewMuted))
-		ui.Text(`func reviewDiff(path string) bool {`).Style(s.Font(w.codeFont()), s.FontSize(12), s.TextColor(et.Text))
-		ui.Box().Style(s.Padding(2, 6), s.Radius(4), s.Background(previewDelBg)).Children(func() {
-			ui.Text(`-   return oldCheck(path)`).Style(s.Font(w.codeFont()), s.FontSize(12), s.TextColor(et.Text))
+		ui.Text(w.t("settings.code_theme.preview")).Style(s.FontSize(fontMicro), s.TextColor(previewMuted))
+		ui.Text(`func reviewDiff(path string) bool {`).Style(s.Font(w.codeFont()), s.FontSize(fontBody), s.TextColor(et.Text))
+		ui.Box().Style(s.Padding(2, 6), s.Radius(radiusXs), s.Background(previewDelBg)).Children(func() {
+			ui.Text(`-   return oldCheck(path)`).Style(s.Font(w.codeFont()), s.FontSize(fontBody), s.TextColor(et.Text))
 		})
-		ui.Box().Style(s.Padding(2, 6), s.Radius(4), s.Background(previewAddBg)).Children(func() {
-			ui.Text(`+   return isReady && path != ""`).Style(s.Font(w.codeFont()), s.FontSize(12), s.TextColor(et.Text))
+		ui.Box().Style(s.Padding(2, 6), s.Radius(radiusXs), s.Background(previewAddBg)).Children(func() {
+			ui.Text(`+   return isReady && path != ""`).Style(s.Font(w.codeFont()), s.FontSize(fontBody), s.TextColor(et.Text))
 		})
 	})
 
@@ -327,7 +321,7 @@ func (w *window) settingsEditorTab(pal *palette, st Settings) {
 	w.settingRow(w.t("settings.font_size"), func() {
 		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 			ui.Button("−").OnClick(func() { changeFontSize(-1) })
-			ui.Text(strconv.Itoa(st.CodeFontSize) + " px").Style(s.FontSize(12), s.Width(46))
+			ui.Text(strconv.Itoa(st.CodeFontSize) + " px").Style(s.FontSize(fontBody), s.Width(46))
 			ui.Button("+").OnClick(func() { changeFontSize(1) })
 		})
 	})
@@ -335,7 +329,7 @@ func (w *window) settingsEditorTab(pal *palette, st Settings) {
 	// Font Family
 	fontSig := ui.NewSignal(st.CodeFontFamily)
 	ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-		ui.Text(w.t("settings.font_family")).Style(s.FontSize(12), s.FontWeight(s.Medium))
+		ui.Text(w.t("settings.font_family")).Style(s.FontSize(fontBody), s.FontWeight(s.Medium))
 		ui.Row().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
 			ui.TextInput(fontSig).Placeholder("JetBrains Mono, Menlo, monospace").Style(s.Grow(1))
 			ui.Button(w.t("settings.apply")).OnClick(func() {
@@ -366,7 +360,7 @@ func (w *window) settingsEditorTab(pal *palette, st Settings) {
 	// External Editor
 	edSig := ui.NewSignal(st.EditorCommand)
 	ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-		ui.Text(w.t("settings.editor_cmd")).Style(s.FontSize(12), s.FontWeight(s.Medium))
+		ui.Text(w.t("settings.editor_cmd")).Style(s.FontSize(fontBody), s.FontWeight(s.Medium))
 		ui.Row().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
 			ui.TextInput(edSig).Placeholder("code, cursor, zed").Style(s.Grow(1))
 			ui.Button(w.t("settings.apply")).OnClick(func() {
@@ -391,7 +385,7 @@ func (w *window) settingsGitTab(pal *palette, st Settings) {
 
 	prefixSig := ui.NewSignal(st.ReviewCommentsPrefix)
 	ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-		ui.Text(w.t("settings.comments_prefix")).Style(s.FontSize(12), s.FontWeight(s.Medium))
+		ui.Text(w.t("settings.comments_prefix")).Style(s.FontSize(fontBody), s.FontWeight(s.Medium))
 		ui.Row().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
 			ui.TextInput(prefixSig).Style(s.Grow(1))
 			ui.Button(w.t("settings.apply")).OnClick(func() {
@@ -438,7 +432,7 @@ func (w *window) settingsAITab(pal *palette, st Settings) {
 	// Model
 	modelSig := ui.NewSignal(st.AIModel)
 	ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-		ui.Text(w.t("settings.ai_model")).Style(s.FontSize(12), s.FontWeight(s.Medium))
+		ui.Text(w.t("settings.ai_model")).Style(s.FontSize(fontBody), s.FontWeight(s.Medium))
 		ui.Row().Style(s.Gap(8), s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 			w.modelMenu()
 			ui.TextInput(modelSig).Placeholder("default").Style(s.Grow(1))
@@ -460,7 +454,7 @@ func (w *window) settingsAITab(pal *palette, st Settings) {
 	// Walkthrough Prompt
 	promptSig := ui.NewSignal(st.WalkthroughPrompt)
 	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-		ui.Text(w.t("settings.wt_prompt")).Style(s.FontSize(12), s.FontWeight(s.Medium))
+		ui.Text(w.t("settings.wt_prompt")).Style(s.FontSize(fontBody), s.FontWeight(s.Medium))
 		ui.TextArea(promptSig).Placeholder(func() string { return w.t("settings.wt_prompt_ph") }).
 			Style(s.Width(s.Fill), s.Height(100))
 		ui.Row().Children(func() {
@@ -477,7 +471,7 @@ func (w *window) settingsIntegrationsTab(pal *palette, st Settings) {
 	// GitHub Token
 	ghSig := ui.NewSignal(st.GithubToken)
 	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-		ui.Text(w.t("settings.github_token")).Style(s.FontSize(12), s.FontWeight(s.Medium))
+		ui.Text(w.t("settings.github_token")).Style(s.FontSize(fontBody), s.FontWeight(s.Medium))
 		ui.Row().Style(s.Gap(8), s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 			ui.TextInput(ghSig).Placeholder(func() string { return w.t("settings.gh_token_ph") }).Style(s.Grow(1))
 			ui.Button(w.t("settings.save")).OnClick(func() {
@@ -494,7 +488,7 @@ func (w *window) settingsIntegrationsTab(pal *palette, st Settings) {
 					u, err := ghClient().Viewer(ctx)
 					w.postWork(func() {
 						if err != nil {
-							w.ghTestState.Set("Error: " + err.Error())
+							w.ghTestState.Set(w.tf("settings.test_error", err.Error()))
 						} else {
 							w.ghTestState.Set(fmt.Sprintf("Connected as @%s", u.Login))
 						}
@@ -503,7 +497,7 @@ func (w *window) settingsIntegrationsTab(pal *palette, st Settings) {
 			})
 		})
 		ui.Show(func() bool { return w.ghTestState.Get() != "" }, func() {
-			ui.Text(w.ghTestState).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+			ui.Text(w.ghTestState).Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted))
 		}, nil)
 	})
 
@@ -514,7 +508,7 @@ func (w *window) settingsIntegrationsTab(pal *palette, st Settings) {
 	}
 	glSig := ui.NewSignal(st.GitlabTokenForHost(glHost))
 	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-		ui.Text(fmt.Sprintf("%s (%s)", w.t("settings.gitlab_token"), glHost)).Style(s.FontSize(12), s.FontWeight(s.Medium))
+		ui.Text(fmt.Sprintf("%s (%s)", w.t("settings.gitlab_token"), glHost)).Style(s.FontSize(fontBody), s.FontWeight(s.Medium))
 		ui.Row().Style(s.Gap(8), s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 			ui.TextInput(glSig).Placeholder(func() string { return w.t("settings.gl_token_ph") }).Style(s.Grow(1))
 			ui.Button(w.t("settings.save")).OnClick(func() {
@@ -531,7 +525,7 @@ func (w *window) settingsIntegrationsTab(pal *palette, st Settings) {
 					user, err := glClient(glHost).Viewer(ctx)
 					w.postWork(func() {
 						if err != nil {
-							w.glTestState.Set("Error: " + err.Error())
+							w.glTestState.Set(w.tf("settings.test_error", err.Error()))
 						} else {
 							w.glTestState.Set(fmt.Sprintf("Connected as @%s (%s)", user, glHost))
 						}
@@ -540,7 +534,7 @@ func (w *window) settingsIntegrationsTab(pal *palette, st Settings) {
 			})
 		})
 		ui.Show(func() bool { return w.glTestState.Get() != "" }, func() {
-			ui.Text(w.glTestState).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+			ui.Text(w.glTestState).Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted))
 		}, nil)
 	})
 }

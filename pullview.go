@@ -92,13 +92,13 @@ func (w *window) pullsTab(pal *palette) {
 		})
 
 		if !w.gh.ok() && !w.gl.ok() {
-			ui.Text(w.t("pr.no_remote")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Padding(4, 12))
+			ui.Text(w.t("pr.no_remote")).Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted), s.Padding(4, 12))
 			return
 		}
 
 		if w.pullsErr != nil {
 			ui.Column().Style(s.Padding(16), s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Text(w.pullsErr.Error()).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+				ui.Text(w.pullsErr.Error()).Style(s.FontSize(fontBody), s.TextColor(s.Palette.TextMuted))
 				ui.Button(w.t("empty.try_again")).OnClick(w.loadPulls)
 			})
 			return
@@ -118,7 +118,7 @@ func (w *window) pullsTab(pal *palette) {
 				if p.Draft {
 					barCol = pal.muted
 				}
-				ui.Row().Style(s.Padding(7, 10, 7, 8), s.Gap(8), s.Radius(9), s.Align(s.Stretch),
+				ui.Row().Style(s.Padding(7, 10, 7, 8), s.Gap(8), s.Radius(radiusMd), s.Align(s.Stretch),
 					s.Background(func() s.Color {
 						if lr.Selected() {
 							return pal.rowSelected
@@ -137,28 +137,28 @@ func (w *window) pullsTab(pal *palette) {
 								ic, col = iconPullDraft, pal.muted
 							}
 							ui.Icon(ic).Style(s.Width(13), s.Height(13), s.TextColor(col), s.NoShrink(true))
-							ui.Text(p.Title).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.SingleLine(true), s.MinWidth(0), s.Shrink(1), s.Grow(1))
+							ui.Text(p.Title).Style(s.FontSize(fontBody), s.FontWeight(s.Semibold), s.SingleLine(true), s.MinWidth(0), s.Shrink(1), s.Grow(1))
 						})
 						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-							ui.Textf("#%d", p.Number).Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(pal.ref))
-							ui.Text(p.Author.Login).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.MinWidth(0), s.Shrink(1), s.SingleLine(true))
+							ui.Textf("#%d", p.Number).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(pal.ref))
+							ui.Text(p.Author.Login).Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.MinWidth(0), s.Shrink(1), s.SingleLine(true))
 							if !p.UpdatedAt.IsZero() {
-								ui.Text(func() string { return w.formatRelativeTime(p.UpdatedAt) }).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
+								ui.Text(func() string { return w.formatRelativeTime(p.UpdatedAt) }).Style(s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted))
 							}
 							switch p.ReviewDecision {
 							case "approved":
-								ui.Text("✓").Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(pal.addBar))
+								ui.Text("✓").Style(s.FontSize(fontSmall), s.FontWeight(s.Bold), s.TextColor(pal.addBar))
 							case "changes_requested":
-								ui.Text("!").Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(pal.delBar))
+								ui.Text("!").Style(s.FontSize(fontSmall), s.FontWeight(s.Bold), s.TextColor(pal.delBar))
 							}
 							if p.Checks != "" {
 								dotCol := map[string]s.Color{"success": pal.addBar, "failure": pal.delBar, "pending": pal.ref}[p.Checks]
-								ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(dotCol)).Tooltip("Checks: " + p.Checks)
+								ui.Box().Style(s.Width(7), s.Height(7), s.Radius(radiusXs), s.Background(dotCol)).Tooltip(func() string { return w.tf("pr.checks_tooltip", p.Checks) })
 							}
 						})
 					})
 				})
-			}).Select(sel).Label("Pull Requests").Style(s.Grow(1), s.Padding(0, 10, 0, 6))
+			}).Select(sel).Label(func() string { return w.t("pr.list_label") }).Style(s.Grow(1), s.Padding(0, 10, 0, 6))
 			return
 		}
 
@@ -172,7 +172,7 @@ func (w *window) pullsTab(pal *palette) {
 			}
 			sel := w.mrSelSig
 			ui.List(items, func(m gitlab.Summary) int { return m.IID }, func(m gitlab.Summary, lr ui.ListRow) {
-				ui.Row().Style(s.Padding(7, 10, 7, 8), s.Gap(8), s.Radius(9), s.Align(s.Stretch),
+				ui.Row().Style(s.Padding(7, 10, 7, 8), s.Gap(8), s.Radius(radiusMd), s.Align(s.Stretch),
 					s.Background(func() s.Color {
 						if lr.Selected() {
 							return pal.rowSelected
@@ -187,15 +187,15 @@ func (w *window) pullsTab(pal *palette) {
 					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
 						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 							ui.Icon(iconMerge).Style(s.Width(13), s.Height(13), s.TextColor(pal.addBar), s.NoShrink(true))
-							ui.Text(m.Title).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.SingleLine(true), s.MinWidth(0), s.Shrink(1), s.Grow(1))
+							ui.Text(m.Title).Style(s.FontSize(fontBody), s.FontWeight(s.Semibold), s.SingleLine(true), s.MinWidth(0), s.Shrink(1), s.Grow(1))
 						})
 						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-							ui.Textf("!%d", m.IID).Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(pal.ref))
-							ui.Text(m.Author.Username).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.MinWidth(0), s.Shrink(1), s.SingleLine(true))
+							ui.Textf("!%d", m.IID).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(pal.ref))
+							ui.Text(m.Author.Username).Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.MinWidth(0), s.Shrink(1), s.SingleLine(true))
 						})
 					})
 				})
-			}).Select(sel).Label("Merge Requests").Style(s.Grow(1), s.Padding(0, 10, 0, 6))
+			}).Select(sel).Label(func() string { return w.t("mr.list_label") }).Style(s.Grow(1), s.Padding(0, 10, 0, 6))
 		}
 	})
 }
@@ -213,28 +213,22 @@ func (w *window) pullHeaderCard() {
 	case "Draft":
 		badgeBg, badgeText = pal.pill, pal.muted
 	case "Merged":
-		badgeBg, badgeText = s.Hex("#8250df").Alpha(0.16), s.Hex("#8250df")
+		badgeBg, badgeText = pal.merged.Alpha(0.16), pal.merged
 	case "Closed":
 		badgeBg, badgeText = pal.delBg, pal.delText
 	}
 	showOutdated := ui.NewSignal(false)
-	ui.Column().Style(s.Padding(14, 16), s.Radius(cardRadius), s.Gap(8),
+	ui.Column().Style(s.Padding(14, 16), s.Radius(radiusLg), s.Gap(8),
 		s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Text(status).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.Padding(2, 8), s.Radius(10),
+			ui.Text(status).Style(s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.Padding(2, 8), s.Radius(radiusMd),
 				s.Background(badgeBg), s.TextColor(badgeText))
-			ui.Text(fmt.Sprintf("%s  #%d", m.Title, m.Number)).Style(s.FontSize(15), s.FontWeight(s.Bold), s.Grow(1))
+			ui.Text(fmt.Sprintf("%s  #%d", m.Title, m.Number)).Style(s.FontSize(fontHeading), s.FontWeight(s.Bold), s.Grow(1))
 			iconButton(iconCopy, "Copy PR link").OnClick(func() {
 				if c := ui.Current(); c != nil {
 					c.WriteClipboard(m.HTMLURL)
 					c.Toast(w.tf("pr.copied_link", m.Number))
 				}
-			})
-			ui.Button(w.t("git.ai_review")).OnClick(func() {
-				w.openAIForSource(pullSource(p.repo, p.number), aiModeReview, true)
-			})
-			ui.Button(w.t("git.ai_walkthrough")).OnClick(func() {
-				w.openAIForSource(pullSource(p.repo, p.number), aiModeWalkthrough, true)
 			})
 			ui.Button(w.t("pr.submit_review")).OnClick(w.openSubmit)
 			if m.State == "open" && !m.Merged {
@@ -243,10 +237,10 @@ func (w *window) pullHeaderCard() {
 			ui.Button("GitHub").OnClick(w.openPullOnGitHub)
 		})
 		if p.reviews != nil && p.reviews.Pending != nil {
-			ui.Row().Style(s.Padding(7, 10), s.Radius(8), s.Gap(8), s.Align(s.Center),
+			ui.Row().Style(s.Padding(7, 10), s.Radius(radiusMd), s.Gap(8), s.Align(s.Center),
 				s.Background(pal.ref.Alpha(0.12)), s.BorderWidth(1), s.BorderColor(pal.ref.Alpha(0.35))).Children(func() {
 				ui.Textf("Pending review · %s", plural(p.reviews.PendingComments(), "draft")).
-					Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(pal.ref), s.Grow(1))
+					Style(s.FontSize(fontBody), s.FontWeight(s.Semibold), s.TextColor(pal.ref), s.Grow(1))
 				ui.PrimaryButton(w.t("pr.submit_review")).OnClick(w.openSubmit)
 				ui.Button(w.t("pr.discard_pending")).OnClick(func() {
 					pend := p.reviews.Pending
@@ -254,7 +248,7 @@ func (w *window) pullHeaderCard() {
 						err := ghClient().DiscardReview(context.Background(), w.pr.repo, w.pr.number, pend)
 						w.postUI(func() {
 							if err != nil {
-								w.toast("Discard pending failed: " + err.Error())
+								w.toastErr("pr.discard_pending_failed", err)
 								return
 							}
 							if rev, err := ghClient().Reviews(context.Background(), w.pr.repo, w.pr.number); err == nil {
@@ -271,9 +265,9 @@ func (w *window) pullHeaderCard() {
 		}
 		ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
 			ui.Textf("%s wants to merge %s into %s", m.User.Login, m.Head.Ref, m.Base.Ref).
-				Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Grow(1))
+				Style(s.FontSize(fontBody), s.TextColor(s.Palette.TextMuted), s.Grow(1))
 			ui.Textf("+%d −%d · %s", m.Additions, m.Deletions, plural(m.ChangedFiles, "file")).
-				Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+				Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted))
 			if p.reviews != nil && len(p.reviews.Threads) > 0 {
 				open := 0
 				for _, th := range p.reviews.Threads {
@@ -282,13 +276,13 @@ func (w *window) pullHeaderCard() {
 					}
 				}
 				ui.Textf("· %s (%d unresolved)", plural(len(p.reviews.Threads), "thread"), open).
-					Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+					Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted))
 			}
 			if m.Mergeable != nil {
 				if *m.Mergeable {
-					ui.Text(w.t("pr.mergeable")).Style(s.FontSize(10), s.Padding(2, 6), s.Radius(6), s.Background(pal.addBg), s.TextColor(pal.addText))
+					ui.Text(w.t("pr.mergeable")).Style(s.FontSize(fontMicro), s.Padding(2, 6), s.Radius(radiusSm), s.Background(pal.addBg), s.TextColor(pal.addText))
 				} else {
-					ui.Text(w.t("pr.conflicts")).Style(s.FontSize(10), s.Padding(2, 6), s.Radius(6), s.Background(pal.delBg), s.TextColor(pal.delText))
+					ui.Text(w.t("pr.conflicts")).Style(s.FontSize(fontMicro), s.Padding(2, 6), s.Radius(radiusSm), s.Background(pal.delBg), s.TextColor(pal.delText))
 				}
 			}
 		})
@@ -305,18 +299,18 @@ func (w *window) pullHeaderCard() {
 			checksOpen := ui.NewSignal(p.checksOpen)
 			ui.Column().Style(s.Gap(4)).Children(func() {
 				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-					ui.ButtonBase().Label("CI Checks").Style(s.Padding(3, 8), s.Radius(6), s.Background(chkBg)).OnClick(func() {
+					ui.ButtonBase().Label(func() string { return w.t("pr.ci_checks") }).Style(s.Padding(3, 8), s.Radius(radiusSm), s.Background(chkBg)).OnClick(func() {
 						next := !checksOpen.Peek()
 						checksOpen.Set(next)
 						p.checksOpen = next
 					}).Children(func() {
 						ui.Textf("CI Checks: %d/%d passed · %d failed · %d pending",
 							p.checks.Passed, p.checks.Total, p.checks.Failed, p.checks.Pending).
-							Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(chkCol))
+							Style(s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.TextColor(chkCol))
 					})
 				})
 				ui.Show(checksOpen, func() {
-					ui.Column().Style(s.Gap(3), s.Padding(6, 8), s.Radius(6), s.Background(pal.codeBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
+					ui.Column().Style(s.Gap(3), s.Padding(6, 8), s.Radius(radiusSm), s.Background(pal.codeBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
 						for _, run := range p.checks.Runs {
 							r := run
 							rCol := pal.addText
@@ -326,15 +320,15 @@ func (w *window) pullHeaderCard() {
 								rCol = pal.delText
 							}
 							ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-								ui.Text("●").Style(s.FontSize(10), s.TextColor(rCol))
-								ui.Text(r.Name).Style(s.FontSize(11), s.Grow(1), s.SingleLine(true))
+								ui.Text("●").Style(s.FontSize(fontMicro), s.TextColor(rCol))
+								ui.Text(r.Name).Style(s.FontSize(fontSmall), s.Grow(1), s.SingleLine(true))
 								statusStr := r.Conclusion
 								if statusStr == "" {
 									statusStr = r.Status
 								}
-								ui.Text(statusStr).Style(s.FontSize(10), s.TextColor(rCol))
+								ui.Text(statusStr).Style(s.FontSize(fontMicro), s.TextColor(rCol))
 								if r.HTMLURL != "" {
-									ui.Button("Details").OnClick(func() { mygo.Shell.OpenExternal(r.HTMLURL) })
+									ui.Button(func() string { return w.t("pr.details") }).OnClick(func() { mygo.Shell.OpenExternal(r.HTMLURL) })
 								}
 							})
 						}
@@ -361,7 +355,7 @@ func (w *window) pullHeaderCard() {
 			}
 			selSig := ui.NewSignal(curLabel)
 			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Text("Commit:").Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+				ui.Text(func() string { return w.t("pr.commit_label") }).Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted))
 				ui.Select(selSig, opts).OnChange(func() {
 					sha := shaByLabel[selSig.Peek()]
 					w.prCommitSHA.Set(sha)
@@ -415,12 +409,12 @@ func (w *window) pullHeaderCard() {
 					ui.Show(showOutdated, func() {
 						ui.Column().Style(s.Gap(6)).Children(func() {
 							for _, th := range outdated {
-								ui.Column().Style(s.Padding(8, 10), s.Radius(8), s.Gap(4),
+								ui.Column().Style(s.Padding(8, 10), s.Radius(radiusMd), s.Gap(4),
 									s.Background(pal.codeBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
 									ui.Text(fmt.Sprintf("%s:%d (outdated)", th.Path, th.Line)).
-										Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+										Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted))
 									for _, cm := range th.Comments {
-										ui.Text(cm.Author.Login+": "+firstNoteLine(cm.Body)).Style(s.FontSize(12))
+										ui.Text(cm.Author.Login+": "+firstNoteLine(cm.Body)).Style(s.FontSize(fontBody))
 									}
 								})
 							}
@@ -451,7 +445,7 @@ func (w *window) mergePRDialog() {
 						err := ghClient().MergePull(context.Background(), p.repo, p.number, method, "")
 						w.postUI(func() {
 							if err != nil {
-								w.toast(w.tf("pr.merge_failed", err.Error()))
+								w.toastErr("pr.merge_failed", err)
 							} else {
 								w.toast(w.tf("pr.merged", p.number, method))
 								w.refresh()
@@ -470,18 +464,12 @@ func (w *window) mrHeaderCard() {
 		return
 	}
 	pal := paletteFor(ui.Current().Theme())
-	ui.Column().Style(s.Padding(14, 16), s.Radius(cardRadius), s.Gap(8),
+	ui.Column().Style(s.Padding(14, 16), s.Radius(radiusLg), s.Gap(8),
 		s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Text(m.meta.Status()).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.Padding(2, 7), s.Radius(6),
+			ui.Text(m.meta.Status()).Style(s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.Padding(2, 7), s.Radius(radiusSm),
 				s.Background(pal.viewed.Alpha(0.14)), s.TextColor(pal.viewed))
-			ui.Text(m.meta.Title).Style(s.FontSize(15), s.FontWeight(s.Bold), s.Grow(1))
-			ui.Button(w.t("git.ai_review")).OnClick(func() {
-				w.openAIForSource(mrSource(m.repo, m.iid), aiModeReview, true)
-			})
-			ui.Button(w.t("git.ai_walkthrough")).OnClick(func() {
-				w.openAIForSource(mrSource(m.repo, m.iid), aiModeWalkthrough, true)
-			})
+			ui.Text(m.meta.Title).Style(s.FontSize(fontHeading), s.FontWeight(s.Bold), s.Grow(1))
 			ui.PrimaryButton(w.t("pr.approve")).OnClick(func() {
 				go func() {
 					err := glClient(m.repo.Host).Approve(context.Background(), m.repo, m.iid)
@@ -519,7 +507,7 @@ func (w *window) mrHeaderCard() {
 		})
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Textf("%s wants to merge %s into %s", m.meta.Author.Username, m.meta.SourceBranch, m.meta.TargetBranch).
-				Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Grow(1))
+				Style(s.FontSize(fontBody), s.TextColor(s.Palette.TextMuted), s.Grow(1))
 			if m.meta.HeadPipeline != nil {
 				pCol := pal.ref
 				if m.meta.HeadPipeline.Status == "success" {
@@ -527,7 +515,7 @@ func (w *window) mrHeaderCard() {
 				} else if m.meta.HeadPipeline.Status == "failed" {
 					pCol = pal.delText
 				}
-				ui.Button("Pipeline: "+m.meta.HeadPipeline.Status).OnClick(func() {
+				ui.Button(func() string { return w.tf("pr.pipeline", m.meta.HeadPipeline.Status) }).OnClick(func() {
 					if m.meta.HeadPipeline.WebURL != "" {
 						mygo.Shell.OpenExternal(m.meta.HeadPipeline.WebURL)
 					}
@@ -543,33 +531,38 @@ func (w *window) mrHeaderCard() {
 func (w *window) threadCard(f *fileState, th *github.Thread) {
 	pal := paletteFor(ui.Current().Theme())
 	reply := ui.NewSignal("")
-	ui.Column().Style(s.Padding(10, 12), s.Gap(6), s.Radius(8),
+	ui.Column().Style(s.Padding(10, 12), s.Gap(6), s.Radius(radiusMd),
 		s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-			status := "Review Thread"
+			status := w.t("pr.thread_status")
 			if th.Pending {
-				status = "Pending Draft"
+				status = w.t("pr.thread_pending")
 			} else if th.Resolved {
-				status = "Resolved"
+				status = w.t("pr.thread_resolved")
 			}
-			ui.Text(status).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(func() s.Color {
+			ui.Text(status).Style(s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.TextColor(func() s.Color {
 				if th.Pending {
 					return pal.ref
 				}
 				return s.Palette.TextMuted
 			}), s.Grow(1))
-			lbl := "Resolve"
+			lbl := w.t("pr.resolve")
 			if th.Resolved {
-				lbl = "Unresolve"
+				lbl = w.t("pr.unresolve")
 			}
 			ui.Button(lbl).OnClick(func() {
 				if w.pr == nil {
 					return
 				}
 				next := !th.Resolved
+				node := th.NodeID
 				go func() {
-					_ = ghClient().Resolve(context.Background(), th.NodeID, next)
+					err := ghClient().Resolve(context.Background(), node, next)
 					w.postUI(func() {
+						if err != nil {
+							w.toastErr("pr.resolve_failed", err)
+							return
+						}
 						th.Resolved = next
 						w.syncFileAnnotations(f.Path)
 					})
@@ -583,9 +576,9 @@ func (w *window) threadCard(f *fileState, th *github.Thread) {
 			canEdit := cm.Pending || (w.viewer.Login != "" && strings.EqualFold(w.viewer.Login, cm.Author.Login))
 			ui.Column().Style(s.Gap(4), s.Padding(4, 0)).Children(func() {
 				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-					ui.Text(cm.Author.Login).Style(s.FontSize(11), s.FontWeight(s.Semibold))
+					ui.Text(cm.Author.Login).Style(s.FontSize(fontSmall), s.FontWeight(s.Semibold))
 					if !cm.CreatedAt.IsZero() {
-						ui.Text(func() string { return w.formatRelativeTime(cm.CreatedAt) }).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
+						ui.Text(func() string { return w.formatRelativeTime(cm.CreatedAt) }).Style(s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted))
 					}
 					ui.Box().Style(s.Grow(1))
 					if canEdit {
@@ -601,7 +594,7 @@ func (w *window) threadCard(f *fileState, th *github.Thread) {
 								err := ghClient().DeleteComment(context.Background(), w.pr.repo, cm.ID)
 								w.postUI(func() {
 									if err != nil {
-										w.toast(w.tf("pr.delete_failed", err.Error()))
+										w.toastErr("pr.delete_failed", err)
 										return
 									}
 									if rev, err := ghClient().Reviews(context.Background(), w.pr.repo, w.pr.number); err == nil {
@@ -628,7 +621,7 @@ func (w *window) threadCard(f *fileState, th *github.Thread) {
 									err := ghClient().EditComment(context.Background(), w.pr.repo, cm.ID, body)
 									w.postUI(func() {
 										if err != nil {
-											w.toast("Edit failed: " + err.Error())
+											w.toastErr("pr.edit_failed", err)
 											return
 										}
 										cm.Body = body
@@ -687,14 +680,14 @@ func (w *window) mrDiscussionCard(f *fileState, ds *gitlab.Discussion) {
 	pal := paletteFor(ui.Current().Theme())
 	reply := ui.NewSignal("")
 	resolved := len(ds.Notes) > 0 && ds.Notes[0].Resolved
-	ui.Column().Style(s.Padding(10, 12), s.Gap(6), s.Radius(8),
+	ui.Column().Style(s.Padding(10, 12), s.Gap(6), s.Radius(radiusMd),
 		s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-			lbl := "Discussion"
+			lbl := w.t("pr.discussion")
 			if resolved {
-				lbl = "Resolved"
+				lbl = w.t("pr.discussion_resolved")
 			}
-			ui.Text(lbl).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted), s.Grow(1))
+			ui.Text(lbl).Style(s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted), s.Grow(1))
 			if len(ds.Notes) > 0 && ds.Notes[0].Resolvable {
 				btn := w.t("pr.resolve")
 				if resolved {
@@ -705,9 +698,14 @@ func (w *window) mrDiscussionCard(f *fileState, ds *gitlab.Discussion) {
 						return
 					}
 					next := !resolved
+					host, repo, iid, id := w.mr.repo.Host, w.mr.repo, w.mr.iid, ds.ID
 					go func() {
-						_ = glClient(w.mr.repo.Host).ResolveDiscussion(context.Background(), w.mr.repo, w.mr.iid, ds.ID, next)
+						err := glClient(host).ResolveDiscussion(context.Background(), repo, iid, id, next)
 						w.postUI(func() {
+							if err != nil {
+								w.toastErr("pr.resolve_failed", err)
+								return
+							}
 							for i := range ds.Notes {
 								ds.Notes[i].Resolved = next
 							}
@@ -724,7 +722,7 @@ func (w *window) mrDiscussionCard(f *fileState, ds *gitlab.Discussion) {
 			canEditNote := w.mr != nil && w.mr.viewer != "" && strings.EqualFold(w.mr.viewer, n.Author.Username) && !n.System
 			ui.Column().Style(s.Gap(3), s.Padding(4, 0)).Children(func() {
 				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-					ui.Text(n.Author.Username).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.Grow(1))
+					ui.Text(n.Author.Username).Style(s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.Grow(1))
 					if canEditNote {
 						ui.Button(w.t("pr.edit")).OnClick(func() {
 							editNoteBody.Set(n.Body)
@@ -928,7 +926,7 @@ func (w *window) reviewDialog() {
 			}, nil)
 			ui.TextInput(w.submitBody).Placeholder(func() string { return w.t("pr.review_summary_ph") }).Multiline(true).Style(s.Width(s.Fill), s.MinHeight(90))
 			ui.Show(func() bool { return w.submitErr.Get() != "" }, func() {
-				ui.Text(w.submitErr).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
+				ui.Text(w.submitErr).Style(s.FontSize(fontBody), s.TextColor(s.Palette.Danger))
 			}, nil)
 			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
 				ui.Button(w.t("commit.cancel")).OnClick(func() { w.submitOpen.Set(false) })

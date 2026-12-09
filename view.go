@@ -12,8 +12,6 @@ import (
 
 const titleBarHeight = 48
 
-var cardRadius float32 = 12
-
 func (w *window) view() {
 	c := ui.Current()
 	if !w.themesApplied {
@@ -31,20 +29,32 @@ func (w *window) view() {
 		ui.Box().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 			ui.Dynamic(func() {
 				isGit3Col := w.tab.Get() == 1 && !w.commitOpen.Get() && w.sourceSig.Get().kind != sourcePlan
+				compactGit := isGit3Col && c.Size().Get().Width < 1120
+				showRefs := compactGit && w.compactGitRefs.Get()
 				rightArea := func() {
 					if isGit3Col {
-						ui.Split(w.gitLogWidth, func() {
-							w.gitLogPane(pal)
+						logWidth := w.gitLogWidth
+						limits := ui.SplitLimits{FirstMin: 260, FirstMax: 520, SecondMin: 420}
+						if compactGit {
+							logWidth = w.compactGitLogWidth
+							limits = ui.SplitLimits{FirstMin: 200, FirstMax: 300, SecondMin: 420}
+						}
+						ui.Split(logWidth, func() {
+							if showRefs {
+								w.sidebar()
+							} else {
+								w.gitLogPane(pal)
+							}
 						}, func() {
 							w.mainArea()
-						}).Limits(ui.SplitLimits{FirstMin: 260, FirstMax: 520}).Reset(340).
+						}).Limits(limits).Reset(340).
 							Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Height(s.Fill))
 						return
 					}
 					w.mainArea()
 				}
 				right := w.settingsSig.Get().SidebarPosition == "right"
-				ui.Show(w.sidebarShown, func() {
+				ui.Show(func() bool { return w.sidebarShown.Get() && !compactGit }, func() {
 					if right && !isGit3Col {
 						ui.Split(w.sidebarWidth, rightArea, func() {
 							w.sidebar()
@@ -121,7 +131,7 @@ func (w *window) toolbar() {
 		btn := ui.ButtonBase().Label(label).
 			Style(
 				s.Padding(4, 10),
-				s.Radius(7),
+				s.Radius(radiusSm),
 				s.Gap(5),
 				s.Align(s.Center),
 				s.NoShrink(true),
@@ -140,7 +150,7 @@ func (w *window) toolbar() {
 				}
 				return s.Palette.TextMuted
 			}))
-			ui.Text(label).Style(s.FontSize(12), s.SingleLine(true),
+			ui.Text(label).Style(s.FontSize(fontBody), s.SingleLine(true),
 				s.FontWeight(func() s.Weight {
 					if active() {
 						return s.Semibold
@@ -170,11 +180,16 @@ func (w *window) toolbar() {
 		s.BorderColor(pal.cardBorder),
 		s.Background(pal.headerBg),
 	).DragWindow().Children(func() {
-		iconButton(iconSidebar, "Toggle sidebar (⌘⇧B)").OnClick(w.toggleSidebar)
+		iconButton(iconSidebar, func() string {
+			if w.compactGitLayout() {
+				return w.t("git.toggle_refs")
+			}
+			return w.t("shortcuts.toggle_sidebar") + " (⌘⇧B)"
+		}).OnClick(w.toggleSidebar)
 
 		// Repo / plan path (capped width so it never crowds center mode tabs; clickable for repo switcher)
 		ui.ButtonBase().Label(func() string { return w.t("toolbar.switch_repo") }).Tooltip(func() string { return w.t("toolbar.switch_repo") }).
-			Style(s.Padding(3, 6), s.Radius(6), s.MaxWidth(200), s.Shrink(1), s.MinWidth(0), s.Overflow(s.Clip), s.Hover(s.Background(pal.hover))).
+			Style(s.Padding(3, 6), s.Radius(radiusSm), s.MaxWidth(200), s.Shrink(1), s.MinWidth(0), s.Overflow(s.Clip), s.Hover(s.Background(pal.hover))).
 			OnClick(func() { w.repoSwitcherOpen.Set(true) }).Children(func() {
 			ui.Row().Style(s.Gap(0), s.Align(s.Center), s.MinWidth(0)).Children(func() {
 				ui.Text(func() string {
@@ -185,7 +200,7 @@ func (w *window) toolbar() {
 						return filepath.Dir(abbreviateHome(w.repo.Root)) + "/"
 					}
 					return ""
-				}).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+				}).Style(s.FontSize(fontBody), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 				ui.Text(func() string {
 					if w.sourceSig.Get().kind == sourcePlan {
 						return filepath.Base(w.planPath.Get())
@@ -194,7 +209,7 @@ func (w *window) toolbar() {
 						return filepath.Base(w.repo.Root)
 					}
 					return "Godiff"
-				}).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.NoWrap(true), s.NoShrink(true))
+				}).Style(s.FontSize(fontBody), s.FontWeight(s.Semibold), s.NoWrap(true), s.NoShrink(true))
 			})
 		})
 
@@ -206,13 +221,13 @@ func (w *window) toolbar() {
 
 		// Center 4-workspace segmented pill (Changes | Git | PRs | ✦ AI)
 		ui.Show(func() bool { return w.sourceSig.Get().kind != sourcePlan }, func() {
-			ui.Row().Style(s.Padding(3), s.Radius(10), s.Background(pal.pill), s.Gap(2), s.NoShrink(true)).Children(func() {
+			ui.Row().Style(s.Padding(3), s.Radius(radiusMd), s.Background(pal.pill), s.Gap(2), s.NoShrink(true)).Children(func() {
 				// Changes (Working Tree) with live uncommitted count badge
 				chActive := func() bool { return w.tab.Get() == 0 }
 				ui.ButtonBase().Label(func() string { return w.t("tab.tree") }).
 					Style(
 						s.Padding(4, 10),
-						s.Radius(7),
+						s.Radius(radiusSm),
 						s.Gap(5),
 						s.Align(s.Center),
 						s.NoShrink(true),
@@ -230,7 +245,7 @@ func (w *window) toolbar() {
 						}
 						return s.Palette.TextMuted
 					}))
-					ui.Text(func() string { return w.t("tab.tree") }).Style(s.FontSize(12), s.SingleLine(true),
+					ui.Text(func() string { return w.t("tab.tree") }).Style(s.FontSize(fontBody), s.SingleLine(true),
 						s.FontWeight(func() s.Weight {
 							if chActive() {
 								return s.Semibold
@@ -248,8 +263,8 @@ func (w *window) toolbar() {
 						return w.sourceSig.Get().kind == sourceWorkingTree && len(w.filesSig.Get()) > 0
 					}, func() {
 						ui.Text(func() string { return fmt.Sprintf("%d", len(w.filesSig.Get())) }).
-							Style(s.Font(w.codeFont()), s.FontSize(10), s.FontWeight(s.Semibold),
-								s.Padding(1, 5), s.Radius(6),
+							Style(s.Font(w.codeFont()), s.FontSize(fontMicro), s.FontWeight(s.Semibold),
+								s.Padding(1, 5), s.Radius(radiusSm),
 								s.Background(s.Palette.Accent.Alpha(0.14)), s.TextColor(s.Palette.Accent))
 					}, nil)
 				})
@@ -268,7 +283,7 @@ func (w *window) toolbar() {
 					Tooltip(func() string { return w.t("tab.ai_tip") }).
 					Style(
 						s.Padding(4, 10),
-						s.Radius(7),
+						s.Radius(radiusSm),
 						s.Gap(5),
 						s.Align(s.Center),
 						s.NoShrink(true),
@@ -293,7 +308,7 @@ func (w *window) toolbar() {
 							}))
 						}
 					})
-					ui.Text(func() string { return w.t("tab.ai") }).Style(s.FontSize(12), s.SingleLine(true),
+					ui.Text(func() string { return w.t("tab.ai") }).Style(s.FontSize(fontBody), s.SingleLine(true),
 						s.FontWeight(func() s.Weight {
 							if aiActive() {
 								return s.Semibold
@@ -319,21 +334,21 @@ func (w *window) toolbar() {
 			return w.branchSig.Get() != "" && src.kind != sourcePull && src.kind != sourceMergeRequest && src.kind != sourcePlan
 		}, func() {
 			ui.ButtonBase().Label(w.branchSig).Tooltip(func() string { return w.t("toolbar.branch_sync") }).
-				Style(s.Padding(3, 8), s.Radius(12), s.Background(pal.pill), s.Hover(s.Background(pal.hover)), s.NoShrink(true)).
+				Style(s.Padding(3, 8), s.Radius(radiusPill), s.Background(pal.pill), s.Hover(s.Background(pal.hover)), s.NoShrink(true)).
 				OnClick(func() {
 					w.refreshGitWorkflow()
 					w.branchPopOpen.Set(true)
 				}).Children(func() {
 				ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
 					ui.Icon(iconBranch).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted))
-					ui.Text(w.branchSig).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.SingleLine(true), s.MaxWidth(130))
+					ui.Text(w.branchSig).Style(s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.SingleLine(true), s.MaxWidth(130))
 					ui.Dynamic(func() {
 						st := w.branchStatusSig.Get()
 						if st.Ahead > 0 {
-							ui.Textf("↑%d", st.Ahead).Style(s.Font(w.codeFont()), s.FontSize(10), s.TextColor(pal.addText))
+							ui.Textf("↑%d", st.Ahead).Style(s.Font(w.codeFont()), s.FontSize(fontMicro), s.TextColor(pal.addText))
 						}
 						if st.Behind > 0 {
-							ui.Textf("↓%d", st.Behind).Style(s.Font(w.codeFont()), s.FontSize(10), s.TextColor(pal.ref))
+							ui.Textf("↓%d", st.Behind).Style(s.Font(w.codeFont()), s.FontSize(fontMicro), s.TextColor(pal.ref))
 						}
 					})
 				})
@@ -373,64 +388,66 @@ func (w *window) toolbar() {
 			})
 		}, nil)
 
-		// Roost grouped capsule actions
-		roostCapsule(pal, func() {
-			ui.Show(func() bool { return w.sourceSig.Get().kind == sourceWorkingTree }, func() {
-				ui.ButtonBase().Label("Staging").Tooltip(func() string { return w.t("toolbar.split_staged") }).
-					Style(s.Width(26), s.Height(24), s.Radius(12), s.Align(s.Center), s.Justify(s.Center),
-						s.Background(func() s.Color {
+		ui.Show(w.diffPaneVisible, func() {
+			// Roost grouped capsule actions
+			roostCapsule(pal, func() {
+				ui.Show(func() bool { return w.sourceSig.Get().kind == sourceWorkingTree }, func() {
+					ui.ButtonBase().Label(func() string { return w.t("toolbar.staging_label") }).Tooltip(func() string { return w.t("toolbar.split_staged") }).
+						Style(s.Width(26), s.Height(24), s.Radius(radiusPill), s.Align(s.Center), s.Justify(s.Center),
+							s.Background(func() s.Color {
+								if w.settingsSig.Get().SplitStagedUnstaged {
+									return s.Palette.Accent.Alpha(0.14)
+								}
+								return s.Transparent
+							}),
+							s.Hover(s.Background(pal.hover))).
+						OnClick(func() {
+							cfg.Update(func(st *Settings) { st.SplitStagedUnstaged = !st.SplitStagedUnstaged })
+						}).Children(func() {
+						ui.Icon(iconLayers).Style(s.Width(14), s.Height(14), s.TextColor(func() s.Color {
 							if w.settingsSig.Get().SplitStagedUnstaged {
-								return s.Palette.Accent.Alpha(0.14)
+								return s.Palette.Accent
 							}
-							return s.Transparent
-						}),
+							return s.Palette.TextMuted
+						}))
+					})
+					roostCapsuleDivider(pal)
+				}, nil)
+
+				ui.ButtonBase().Label(func() string {
+					if w.settingsSig.Get().DiffStyle == "unified" {
+						return w.t("toolbar.unified")
+					}
+					return w.t("toolbar.side_by_side")
+				}).Tooltip(func() string { return w.t("toolbar.toggle_diff_style") }).
+					Style(s.Width(26), s.Height(24), s.Radius(radiusPill), s.Align(s.Center), s.Justify(s.Center),
+						s.Hover(s.Background(pal.hover))).
+					OnClick(toggleLayout).
+					Children(func() {
+						ui.Icon(func() *ui.SVG {
+							if w.settingsSig.Get().DiffStyle == "unified" {
+								return iconUnified
+							}
+							return iconSplit
+						}).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.TextMuted))
+					})
+				roostCapsuleDivider(pal)
+
+				ui.ButtonBase().Label(func() string { return w.t("toolbar.find") + " (⌘F)" }).Tooltip(func() string { return w.t("toolbar.find") + " (⌘F)" }).
+					Style(s.Width(26), s.Height(24), s.Radius(radiusPill), s.Align(s.Center), s.Justify(s.Center),
 						s.Hover(s.Background(pal.hover))).
 					OnClick(func() {
-						cfg.Update(func(st *Settings) { st.SplitStagedUnstaged = !st.SplitStagedUnstaged })
+						w.finding.Update(func(v bool) bool { return !v })
 					}).Children(func() {
-					ui.Icon(iconLayers).Style(s.Width(14), s.Height(14), s.TextColor(func() s.Color {
-						if w.settingsSig.Get().SplitStagedUnstaged {
-							return s.Palette.Accent
-						}
-						return s.Palette.TextMuted
-					}))
+					ui.Icon(iconSearch).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.TextMuted))
 				})
-				roostCapsuleDivider(pal)
-			}, nil)
-
-			ui.ButtonBase().Label(func() string {
-				if w.settingsSig.Get().DiffStyle == "unified" {
-					return w.t("toolbar.unified")
-				}
-				return w.t("toolbar.side_by_side")
-			}).Tooltip(func() string { return w.t("toolbar.toggle_diff_style") }).
-				Style(s.Width(26), s.Height(24), s.Radius(12), s.Align(s.Center), s.Justify(s.Center),
-					s.Hover(s.Background(pal.hover))).
-				OnClick(toggleLayout).
-				Children(func() {
-					ui.Icon(func() *ui.SVG {
-						if w.settingsSig.Get().DiffStyle == "unified" {
-							return iconUnified
-						}
-						return iconSplit
-					}).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.TextMuted))
-				})
-			roostCapsuleDivider(pal)
-
-			ui.ButtonBase().Label(func() string { return w.t("toolbar.find") + " (⌘F)" }).Tooltip(func() string { return w.t("toolbar.find") + " (⌘F)" }).
-				Style(s.Width(26), s.Height(24), s.Radius(12), s.Align(s.Center), s.Justify(s.Center),
-					s.Hover(s.Background(pal.hover))).
-				OnClick(func() {
-					w.finding.Update(func(v bool) bool { return !v })
-				}).Children(func() {
-				ui.Icon(iconSearch).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.TextMuted))
 			})
-		})
+		}, nil)
 
 		roostCapsule(pal, func() {
 			ui.ButtonBase().Label(func() string { return w.t("toolbar.copy_comments") }).Tooltip(func() string { return w.t("toolbar.copy_comments_tip") }).
 				Disabled(func() bool { return len(w.commentsSig.Get()) == 0 }).
-				Style(s.Height(24), s.Padding(0, 7), s.Radius(12), s.Gap(4), s.Align(s.Center), s.Justify(s.Center),
+				Style(s.Height(24), s.Padding(0, 7), s.Radius(radiusPill), s.Gap(4), s.Align(s.Center), s.Justify(s.Center),
 					s.Hover(s.Background(pal.hover))).
 				OnClick(w.copyComments).
 				Children(func() {
@@ -442,12 +459,12 @@ func (w *window) toolbar() {
 					}))
 					ui.Show(func() bool { return len(w.commentsSig.Get()) > 0 }, func() {
 						ui.Text(func() string { return fmt.Sprintf("%d", len(w.commentsSig.Get())) }).
-							Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(s.Palette.Accent))
+							Style(s.FontSize(fontSmall), s.FontWeight(s.Bold), s.TextColor(s.Palette.Accent))
 					}, nil)
 				})
 			roostCapsuleDivider(pal)
 			ui.ButtonBase().Label(func() string { return w.t("menu.export_html") }).Tooltip(func() string { return w.t("menu.export_html") }).
-				Style(s.Width(26), s.Height(24), s.Radius(12), s.Align(s.Center), s.Justify(s.Center),
+				Style(s.Width(26), s.Height(24), s.Radius(radiusPill), s.Align(s.Center), s.Justify(s.Center),
 					s.Hover(s.Background(pal.hover))).
 				OnClick(w.exportShareDialog).
 				Children(func() {
@@ -455,7 +472,7 @@ func (w *window) toolbar() {
 				})
 			roostCapsuleDivider(pal)
 			ui.ButtonBase().Label(func() string { return w.t("toolbar.settings") + " (⌘,)" }).Tooltip(func() string { return w.t("toolbar.settings") + " (⌘,)" }).
-				Style(s.Width(26), s.Height(24), s.Radius(12), s.Align(s.Center), s.Justify(s.Center),
+				Style(s.Width(26), s.Height(24), s.Radius(radiusPill), s.Align(s.Center), s.Justify(s.Center),
 					s.Hover(s.Background(pal.hover))).
 				OnClick(w.openSettings).
 				Children(func() {
@@ -469,7 +486,7 @@ func (w *window) mainArea() {
 	pal := paletteFor(ui.Current().Theme())
 	ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 		w.conflictBanner(pal)
-		w.findBar()
+		ui.Show(w.diffPaneVisible, w.findBar, nil)
 
 		ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 			ui.Dynamic(func() {
@@ -493,6 +510,11 @@ func (w *window) mainArea() {
 				}
 				if tab == 1 && src.kind != sourceCommit && src.kind != sourceCommits && src.kind != sourceBranch && src.kind != sourceRange && src.kind != sourceStash {
 					w.gitEmptySurface(pal)
+					return
+				}
+				w.gitAnalysisBar(pal)
+				if w.gitAnalysisPane.Get() > 0 {
+					w.diffSurface()
 					return
 				}
 				if err := w.loadErrSig.Get(); err != nil {
@@ -524,7 +546,7 @@ func (w *window) loadingSurface() {
 				return s
 			}
 			return w.t("empty.loading_changes")
-		}).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
+		}).Style(s.FontSize(fontSubhead), s.TextColor(s.Palette.TextMuted))
 	})
 }
 
@@ -532,8 +554,8 @@ func (w *window) errorSurface(err error) {
 	pal := paletteFor(ui.Current().Theme())
 	ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(10), s.Padding(24)).Children(func() {
 		ui.Icon(iconAlert).Style(s.Width(26), s.Height(26), s.TextColor(pal.delText))
-		ui.Text(func() string { return w.t("empty.load_failed") }).Style(s.FontSize(16), s.FontWeight(s.Bold))
-		ui.Text(err.Error()).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
+		ui.Text(func() string { return w.t("empty.load_failed") }).Style(s.FontSize(fontHeading), s.FontWeight(s.Bold))
+		ui.Text(err.Error()).Style(s.FontSize(fontSubhead), s.TextColor(s.Palette.TextMuted))
 		ui.PrimaryButton(func() string { return w.t("empty.try_again") }).OnClick(w.refresh)
 	})
 }
@@ -567,11 +589,11 @@ func (w *window) emptySurface() {
 				default:
 					return w.t("empty.no_changes")
 				}
-			}).Style(s.FontSize(16), s.FontWeight(s.Bold))
+			}).Style(s.FontSize(fontHeading), s.FontWeight(s.Bold))
 			ui.Show(func() bool {
 				return w.sourceSig.Get().kind == sourceWorkingTree
 			}, func() {
-				ui.Text(func() string { return w.t("empty.clean_worktree") }).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
+				ui.Text(func() string { return w.t("empty.clean_worktree") }).Style(s.FontSize(fontSubhead), s.TextColor(s.Palette.TextMuted))
 			}, nil)
 			ui.Show(func() bool {
 				return w.repo != nil && w.sourceSig.Get().kind == sourceWorkingTree
@@ -608,8 +630,8 @@ func (w *window) emptySurface() {
 func (w *window) gitEmptySurface(pal *palette) {
 	ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(12), s.Padding(24)).Children(func() {
 		ui.Icon(iconBranch).Style(s.Width(32), s.Height(32), s.TextColor(s.Palette.TextMuted))
-		ui.Text(w.t("git.empty_workspace_title")).Style(s.FontSize(16), s.FontWeight(s.Bold))
-		ui.Text(w.t("git.empty_workspace_desc")).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
+		ui.Text(w.t("git.empty_workspace_title")).Style(s.FontSize(fontHeading), s.FontWeight(s.Bold))
+		ui.Text(w.t("git.empty_workspace_desc")).Style(s.FontSize(fontSubhead), s.TextColor(s.Palette.TextMuted))
 		ui.Dynamic(func() {
 			commits := w.historySig.Get()
 			if len(commits) > 0 {
@@ -625,9 +647,9 @@ func (w *window) gitEmptySurface(pal *palette) {
 func (w *window) reviewsEmptySurface(pal *palette) {
 	ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(12), s.Padding(24)).Children(func() {
 		ui.Icon(iconPull).Style(s.Width(32), s.Height(32), s.TextColor(s.Palette.TextMuted))
-		ui.Text(w.t("pr.empty_workspace_title")).Style(s.FontSize(16), s.FontWeight(s.Bold))
-		ui.Text(w.t("pr.empty_workspace_desc")).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
-		ui.Button(w.t("pr.open_by_number")).OnClick(func() {
+		ui.Text(w.t("pr.empty_workspace_title")).Style(s.FontSize(fontHeading), s.FontWeight(s.Bold))
+		ui.Text(w.t("pr.empty_workspace_desc")).Style(s.FontSize(fontSubhead), s.TextColor(s.Palette.TextMuted))
+		ui.PrimaryButton(w.t("pr.open_by_number")).OnClick(func() {
 			if w.gl.ok() {
 				w.openDialog(dialogMerge)
 			} else {
@@ -637,72 +659,56 @@ func (w *window) reviewsEmptySurface(pal *palette) {
 	})
 }
 
+// shortcuts binds the shortcuts of the registry; see shortcuts.go.
 func (w *window) shortcuts() {
-	ui.Shortcut(ui.Cmd, ui.KeyK, func() { w.cmdState.Open.Update(func(v bool) bool { return !v }) })
-	ui.Shortcut(ui.Cmd, ui.KeyF, func() { w.finding.Set(true) })
-	ui.Shortcut(ui.Cmd, ui.KeyS, w.saveAll)
-	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyB, w.toggleSidebar)
-	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyI, w.reviewWithAI)
-	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyW, w.toggleWalkthrough)
-	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyO, w.openCurrent)
-	ui.Shortcut(ui.Cmd, ui.KeyR, w.refresh)
-	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyF, func() { w.globalSearchOpen.Update(func(v bool) bool { return !v }) })
-	ui.Shortcut(ui.Cmd, ui.KeyComma, func() { w.openSettings() })
-	ui.Shortcut(ui.Cmd, ui.Key1, w.switchToFiles)
-	ui.Shortcut(ui.Cmd, ui.Key2, w.switchToGit)
-	ui.Shortcut(ui.Cmd, ui.Key3, w.switchToPulls)
-	ui.Shortcut(ui.Cmd, ui.Key4, w.switchToAI)
-	ui.Shortcut(ui.Alt, ui.KeyZ, toggleWrap)
-	ui.Shortcut(ui.Cmd, ui.KeyEqual, func() { changeFontSize(1) })
-	ui.Shortcut(ui.Cmd, ui.KeyMinus, func() { changeFontSize(-1) })
-	ui.Shortcut(ui.Cmd, ui.Key0, func() { changeFontSize(0) })
+	w.registerShortcuts()
+}
 
-	c := ui.Current()
-	ui.Shortcut(0, ui.KeyJ, func() {
-		if !c.FocusTakesText() {
-			w.nextHunk(1)
+func (w *window) diffPaneVisible() bool {
+	src := w.sourceSig.Get()
+	tab := w.tab.Get()
+	return src.kind != sourcePlan && !w.commitOpen.Get() && w.gitAnalysisPane.Get() == 0 && (tab == 0 || tab == w.workspaceTabForSource(src))
+}
+
+// reviewSurfaceVisible reports whether the main area shows a diff, so that
+// the hunk and comment shortcuts only act on what the user sees.
+func (w *window) reviewSurfaceVisible() bool {
+	if w.commitOpen.Peek() || w.anyDialogOpen() || w.gitAnalysisPane.Peek() != 0 {
+		return false
+	}
+	src := w.sourceSig.Peek()
+	if src.kind == sourcePlan {
+		return false
+	}
+	switch w.tab.Peek() {
+	case 3:
+		return false
+	case 2:
+		if src.kind != sourcePull && src.kind != sourceMergeRequest {
+			return false
 		}
-	})
-	ui.Shortcut(0, ui.KeyK, func() {
-		if !c.FocusTakesText() {
-			w.nextHunk(-1)
+	case 1:
+		switch src.kind {
+		case sourceCommit, sourceCommits, sourceBranch, sourceRange, sourceStash:
+		default:
+			return false
 		}
-	})
-	ui.Shortcut(ui.Shift, ui.KeySlash, func() {
-		if !c.FocusTakesText() {
-			w.helpOpen.Update(func(v bool) bool { return !v })
-		}
-	})
-	ui.Shortcut(0, ui.KeyN, func() {
-		if !c.FocusTakesText() {
-			w.nextNote(1)
-		}
-	})
-	ui.Shortcut(ui.Shift, ui.KeyN, func() {
-		if !c.FocusTakesText() {
-			w.nextNote(-1)
-		}
-	})
-	ui.Shortcut(0, ui.KeyEnter, func() {
-		if c.FocusTakesText() || len(w.files) == 0 || w.tab.Peek() == 3 || w.commitOpen.Peek() || w.anyDialogOpen() {
-			return
-		}
-		cur := w.currentFile.Peek()
-		if cur < 0 || cur >= len(w.files) {
-			cur = 0
-		}
-		f := w.files[cur]
-		line := 1
-		if f.diffState != nil {
-			line = f.diffState.CursorPos().Line + 1
-		} else if len(f.Hunks) > 0 {
-			line = max(1, f.Hunks[0].NewStart)
-		}
-		w.addComment(f.Path, sideNew, line, line)
-	})
+	}
+	if w.loadErrSig.Peek() != nil {
+		return false
+	}
+	return len(w.filesSig.Peek()) > 0
+}
+
+func (w *window) compactGitLayout() bool {
+	return w.ctx != nil && w.tab.Get() == 1 && !w.commitOpen.Get() && w.sourceSig.Get().kind != sourcePlan && w.ctx.Size().Get().Width < 1120
 }
 
 func (w *window) toggleSidebar() {
+	if w.compactGitLayout() {
+		w.compactGitRefs.Update(func(v bool) bool { return !v })
+		return
+	}
 	next := !w.sidebarShown.Peek()
 	w.sidebarShown.Set(next)
 	state.setLayout(w.sidebarWidth.Peek(), next)
@@ -717,12 +723,12 @@ func (w *window) repoSwitcherDialog() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 					recents := state.recent()
 					if len(recents) == 0 {
-						ui.Text(w.t("repo.no_recent")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Padding(8))
+						ui.Text(w.t("repo.no_recent")).Style(s.FontSize(fontBody), s.TextColor(s.Palette.TextMuted), s.Padding(8))
 					}
 					for _, root := range recents {
 						r := root
 						isCur := w.repo != nil && w.repo.Root == r
-						ui.ButtonBase().Label(r).Style(s.Width(s.Fill), s.Padding(8, 10), s.Radius(9),
+						ui.ButtonBase().Label(r).Style(s.Width(s.Fill), s.Padding(8, 10), s.Radius(radiusMd),
 							s.Background(func() s.Color {
 								if isCur {
 									return pal.rowSelected
@@ -741,8 +747,8 @@ func (w *window) repoSwitcherDialog() {
 								}
 								ui.Icon(iconFolder).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.TextMuted), s.AlignSelf(s.Center))
 								ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-									ui.Text(filepath.Base(r)).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.SingleLine(true))
-									ui.Text(abbreviateHome(r)).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+									ui.Text(filepath.Base(r)).Style(s.FontSize(fontBody), s.FontWeight(s.Semibold), s.SingleLine(true))
+									ui.Text(abbreviateHome(r)).Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 								})
 							})
 						})
@@ -763,71 +769,48 @@ func (w *window) repoSwitcherDialog() {
 func (w *window) shortcutsHelp() {
 	ui.Dialog(w.helpOpen, func(panel ui.Element) {
 		pal := paletteFor(ui.Current().Theme())
-		panel.Style(roostDialogPanelStyle(pal, 520)...).Children(func() {
+		panel.Style(roostDialogPanelStyle(pal, 780)...).Children(func() {
 			ui.Dynamic(func() {
 				roostDialogHeader(pal, nil, w.t("shortcuts.title"), func() { w.helpOpen.Set(false) })
-				sections := []struct {
-				title string
-				rows  [][2]string
-			}{
-				{
-					title: w.t("shortcuts.sec.nav"),
-					rows: [][2]string{
-						{"⌘K", w.t("shortcuts.cmd_bar")},
-						{"⌘P", w.t("shortcuts.filter_files")},
-						{"⌘1 / ⌘2 / ⌘3 / ⌘4", w.t("shortcuts.switch_tabs")},
-						{"⌘⇧B", w.t("shortcuts.toggle_sidebar")},
-						{"?", w.t("shortcuts.show_help")},
-					},
-				},
-				{
-					title: w.t("shortcuts.sec.diff"),
-					rows: [][2]string{
-						{"⌘F / ⌘⇧F", w.t("shortcuts.find_global")},
-						{"J / K", w.t("shortcuts.next_hunk")},
-						{"F12 / ⌘Click", w.t("shortcuts.go_def")},
-						{"⌘S", w.t("shortcuts.save_edits")},
-						{"⌥Z", w.t("shortcuts.word_wrap")},
-						{"⌘⇧O", w.t("shortcuts.open_editor")},
-						{"⌘R", w.t("shortcuts.refresh")},
-					},
-				},
-				{
-					title: w.t("shortcuts.sec.ai"),
-					rows: [][2]string{
-						{"⌘⇧I", w.t("shortcuts.review_ai")},
-						{"⌘⇧W", w.t("shortcuts.toggle_wt")},
-						{"N / ⇧N", w.t("shortcuts.next_note")},
-						{"⌘,", w.t("shortcuts.open_settings")},
-					},
-				},
-			}
-			ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(400)).Children(func() {
-				ui.Column().Style(s.Gap(10), s.PaddingRight(8)).Children(func() {
-					for _, sec := range sections {
-						ui.Text(sec.title).Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted), s.PaddingTop(2))
-						for _, r := range sec.rows {
-							ui.Row().Style(s.Align(s.Center), s.Padding(3, 0), s.Gap(10)).Children(func() {
-								ui.Row().Style(s.Width(160), s.NoShrink(true)).Children(func() {
-									roostKeycap(pal, r[0])
-								})
-								ui.Text(r[1]).Style(s.FontSize(12), s.Grow(1))
+				// The rows come from the shortcut registry, so the panel cannot
+				// drift from the keys the window binds. Two columns keep every
+				// section on screen at once; the scroll view is only a safety
+				// net for short windows.
+				ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(600)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Gap(28), s.Align(s.Start)).Children(func() {
+						for _, col := range [][]string{{secNav, secGit}, {secDiff, secAI}} {
+							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4), s.PaddingRight(8)).Children(func() {
+								for _, sec := range col {
+									ui.Text(w.t(sec)).Style(s.FontSize(fontSmall), s.FontWeight(s.Bold),
+										s.TextColor(s.Palette.TextMuted), s.PaddingTop(6))
+									for _, def := range shortcutDefs() {
+										if def.Section != sec {
+											continue
+										}
+										d := def
+										ui.Row().Style(s.Align(s.Center), s.Padding(2, 0), s.Gap(10)).Children(func() {
+											ui.Row().Style(s.Width(120), s.NoShrink(true)).Children(func() {
+												roostKeycap(pal, shortcutKeycap(d))
+											})
+											ui.Text(w.t(d.Help)).Style(s.FontSize(fontBody), s.Grow(1))
+										})
+									}
+								}
 							})
 						}
-					}
+					})
 				})
-			})
-			ui.Row().Style(s.Justify(s.End)).Children(func() {
-				ui.Button(w.t("shortcuts.close")).OnClick(func() { w.helpOpen.Set(false) })
-			})
+				ui.Row().Style(s.Justify(s.End)).Children(func() {
+					ui.Button(w.t("shortcuts.close")).OnClick(func() { w.helpOpen.Set(false) })
+				})
 			})
 		})
 	})
 }
 
-func iconButton(ic *ui.SVG, label string) ui.Element {
+func iconButton[T ui.StringValue](ic *ui.SVG, label T) ui.Element {
 	return ui.ButtonBase().Label(label).Tooltip(label).
-		Style(s.Width(28), s.Height(28), s.Radius(7), s.Align(s.Center), s.Justify(s.Center),
+		Style(s.Width(28), s.Height(28), s.Radius(radiusSm), s.Align(s.Center), s.Justify(s.Center),
 			s.Hover(s.Background(s.Palette.SurfaceHover))).
 		Children(func() {
 			ui.Icon(ic).Style(s.Width(15), s.Height(15), s.TextColor(s.Palette.TextMuted))
@@ -835,10 +818,10 @@ func iconButton(ic *ui.SVG, label string) ui.Element {
 }
 
 func chip[T ui.StringValue](pal *palette, ic *ui.SVG, text T, col s.Color) {
-	ui.Row().Style(s.Gap(5), s.Padding(3, 8), s.Radius(12), s.Align(s.Center),
+	ui.Row().Style(s.Gap(5), s.Padding(3, 8), s.Radius(radiusPill), s.Align(s.Center),
 		s.Background(pal.pill), s.NoShrink(true)).Children(func() {
 		ui.Icon(ic).Style(s.Width(12), s.Height(12), s.TextColor(col))
-		ui.Text(text).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(col))
+		ui.Text(text).Style(s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.TextColor(col))
 	})
 }
 
@@ -856,6 +839,15 @@ func (w *window) anyDialogOpen() bool {
 		}
 	}
 	return w.cmdState != nil && w.cmdState.Open != nil && w.cmdState.Open.Peek()
+}
+
+// formatShortDate is a commit's date as the history list shows it: one
+// shape for every commit, so the column lines up.
+func formatShortDate(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.Format("2006-01-02")
 }
 
 func timeNow() time.Time {

@@ -242,11 +242,11 @@ func (v *welcome) view() {
 	st := cfg.Get()
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(14), s.Padding(28)).Children(func() {
 		ui.Icon(iconFileDiff).Style(s.Width(40), s.Height(40), s.TextColor(s.Palette.Accent))
-		ui.Text("Godiff").Style(s.FontSize(22), s.FontWeight(s.Bold))
+		ui.Text("Godiff").Style(s.FontSize(fontTitle), s.FontWeight(s.Bold))
 		if v.err != nil {
-			ui.Text(v.err.Error()).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+			ui.Text(v.err.Error()).Style(s.FontSize(fontBody), s.TextColor(s.Palette.TextMuted))
 		} else {
-			ui.Text(tr(st, "welcome.subtitle")).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
+			ui.Text(tr(st, "welcome.subtitle")).Style(s.FontSize(fontSubhead), s.TextColor(s.Palette.TextMuted))
 		}
 		ui.Row().Style(s.Gap(8)).Children(func() {
 			ui.PrimaryButton(tr(st, "welcome.open_repo")).OnClick(openFolder)
@@ -377,7 +377,7 @@ func (w *window) writeShareHTML(dst string) error {
 		}
 	}
 	var wt *agent.Walkthrough
-	if rt := w.findLatestSessionForSource(w.source, true); rt != nil && rt.session != nil {
+	if rt := w.preferredRecord(w.source, aiModeWalkthrough); rt != nil && rt.session != nil {
 		wt = rt.session.Walkthrough
 	}
 	htmlBytes, err := share.RenderHTML(share.ExportOptions{

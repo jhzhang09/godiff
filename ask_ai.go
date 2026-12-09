@@ -182,15 +182,15 @@ func (w *window) askAIDialog() {
 			})
 
 			ui.Show(func() bool { return w.askAIErr.Get() != "" }, func() {
-				ui.Box().Style(s.Padding(8, 10), s.Radius(6), s.Background(pal.delBg)).Children(func() {
-					ui.Text(w.askAIErr).Style(s.FontSize(12), s.TextColor(pal.delText))
+				ui.Box().Style(s.Padding(8, 10), s.Radius(radiusSm), s.Background(pal.delBg)).Children(func() {
+					ui.Text(w.askAIErr).Style(s.FontSize(fontBody), s.TextColor(pal.delText))
 				})
 			}, nil)
 
 			ui.Show(w.askAIBusy, func() {
 				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(8)).Children(func() {
 					ui.Spinner().Style(s.Width(16), s.Height(16))
-					ui.Text(func() string { return w.t("ask.thinking") }).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+					ui.Text(func() string { return w.t("ask.thinking") }).Style(s.FontSize(fontBody), s.TextColor(s.Palette.TextMuted))
 				})
 			}, nil)
 
@@ -209,15 +209,15 @@ func (w *window) askAIDialog() {
 						for _, turn := range turns {
 							tItem := turn
 							ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-								ui.Row().Style(s.Padding(7, 10), s.Radius(8), s.Background(pal.pill), s.Align(s.Center)).Children(func() {
-									ui.Text(tItem.Question).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.Grow(1))
+								ui.Row().Style(s.Padding(7, 10), s.Radius(radiusMd), s.Background(pal.pill), s.Align(s.Center)).Children(func() {
+									ui.Text(tItem.Question).Style(s.FontSize(fontBody), s.FontWeight(s.Semibold), s.Grow(1))
 								})
-								ui.Column().Style(s.Width(s.Fill), s.Padding(12), s.Radius(8), s.Gap(6),
+								ui.Column().Style(s.Width(s.Fill), s.Padding(12), s.Radius(radiusMd), s.Gap(6),
 									s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
 									markdown.View(tItem.Answer, w.markdownOptions())
 									ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 										if tItem.Agent != "" {
-											ui.Text(tItem.Agent).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
+											ui.Text(tItem.Agent).Style(s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted))
 										}
 										ui.Box().Style(s.Grow(1))
 										ui.Button(w.t("ask.copy_answer")).OnClick(func() {

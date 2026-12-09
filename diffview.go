@@ -104,7 +104,12 @@ func (w *window) mountDiffState(f *fileState, layout editor.DiffLayout, st Setti
 					ui.Button(w.tPeek("diff.unstage_hunk")).OnClick(func() { w.unstageHunk(f, a.Hunk) })
 				} else {
 					ui.Button(w.tPeek("diff.stage_hunk")).OnClick(func() { w.stageHunk(f, a.Hunk) })
-					ui.Button(w.tPeek("diff.discard_hunk")).OnClick(func() { w.discardHunk(f, a.Hunk) })
+					ui.Button(w.tPeek("diff.discard_hunk")).OnClick(func() {
+						hunk := a.Hunk
+						w.askGitConfirm(w.tPeek("diff.discard_hunk"), w.tf("diff.confirm_discard_hunk", f.Path), func() {
+							w.discardHunk(f, hunk)
+						})
+					})
 				}
 			})
 		}
@@ -303,130 +308,166 @@ func (w *window) diffSurface() {
 	pal := paletteFor(c.Theme())
 
 	ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Background(pal.appBg)).Children(func() {
-		w.pinnedDiffAIBar(pal)
-		ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
-			sv := ui.ScrollView().Ref(&w.reviewEl)
-		if w.reviewScroll != nil {
-			sv.TrackScroll(w.reviewScroll)
-		}
-		sv.Style(s.Grow(1), s.MinHeight(0), s.Height(s.Fill)).Children(func() {
-			ui.Dynamic(func() {
-				if exp := w.expandedMD.Get(); exp != nil {
-					w.expandedMarkdownSurface(exp)
-					return
+		ui.Show(func() bool { return w.gitAnalysisPane.Get() == 0 }, func() {
+			ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+				sv := ui.ScrollView().Ref(&w.reviewEl)
+				if w.reviewScroll != nil {
+					sv.TrackScroll(w.reviewScroll)
 				}
-				ui.Column().Style(s.Width(s.Fill), s.Padding(12, 16, 36), s.Gap(12)).Children(func() {
-			// Worktree changed banner
-			ui.Show(w.dirtyWorktreeSig, func() {
-				ui.Row().Style(s.Padding(10, 14), s.Radius(10), s.Gap(10), s.Align(s.Center),
-					s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.ref.Alpha(0.35))).Children(func() {
-					ui.Text(func() string { return w.t("diff.worktree_changed") }).Style(s.FontSize(13), s.Grow(1))
-					ui.PrimaryButton(func() string { return w.t("diff.reload") }).OnClick(w.refresh)
+				sv.Style(s.Grow(1), s.MinHeight(0), s.Height(s.Fill)).Children(func() {
+					ui.Dynamic(func() {
+						if exp := w.expandedMD.Get(); exp != nil {
+							w.expandedMarkdownSurface(exp)
+							return
+						}
+						ui.Column().Style(s.Width(s.Fill), s.Padding(12, 16, 36), s.Gap(12)).Children(func() {
+							// Worktree changed banner
+							ui.Show(w.dirtyWorktreeSig, func() {
+								ui.Row().Style(s.Padding(10, 14), s.Radius(radiusMd), s.Gap(10), s.Align(s.Center),
+									s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.ref.Alpha(0.35))).Children(func() {
+									ui.Text(func() string { return w.t("diff.worktree_changed") }).Style(s.FontSize(fontSubhead), s.Grow(1))
+									ui.PrimaryButton(func() string { return w.t("diff.reload") }).OnClick(w.refresh)
+								})
+							}, nil)
+
+							// Commit message / PR / MR / AI summary banners
+							ui.Dynamic(func() {
+								src := w.sourceSig.Get()
+								cm := w.commitSig.Get()
+								_ = w.pullTick.Get()
+								_ = w.analysisTick.Get()
+
+								if src.kind == sourceCommit && cm != nil {
+									w.commitBanner(cm)
+								}
+								if src.kind == sourceCommits {
+									w.multiCommitBanner(pal, w.commitsSig.Get())
+								}
+								if src.kind == sourceBranch && src.ref != "" {
+									w.branchCompareBanner(pal, src.ref)
+								}
+								if src.kind == sourceStash && src.ref != "" {
+									w.stashBanner(pal, src.ref)
+								}
+								if src.kind == sourcePull && w.pr != nil && w.pr.meta != nil {
+									w.pullHeaderCard()
+								}
+								if src.kind == sourceMergeRequest && w.mr != nil && w.mr.meta != nil {
+									w.mrHeaderCard()
+								}
+							})
+
+							// File cards (grouped or flat)
+							ui.Dynamic(func() {
+								files := w.filesSig.Get()
+								_ = w.groupPrefSig.Get()
+								_ = w.viewedTick.Get()
+								_ = w.query.Get()
+								_ = w.finding.Get()
+								_ = w.filter.Get()
+
+								if len(files) == 0 {
+									return
+								}
+
+								src := w.sourceSig.Get()
+								if src.kind == sourceCommit || src.kind == sourceCommits || src.kind == sourceBranch || src.kind == sourceStash {
+									visible := make([]*fileState, 0, len(files))
+									for i, f := range files {
+										if w.fileVisible(i) {
+											visible = append(visible, f)
+										}
+									}
+									w.changedFilesCard(pal, files, visible)
+								}
+
+								if len(w.groups) > 0 {
+									for gi, g := range w.groups {
+										var members []int
+										for fi, f := range files {
+											if f.group == gi && w.fileVisible(fi) {
+												members = append(members, fi)
+											}
+										}
+										if len(members) == 0 {
+											continue
+										}
+										w.groupHeaderCard(gi, g, members)
+										for _, fi := range members {
+											w.fileCard(fi, files[fi])
+										}
+									}
+									return
+								}
+
+								// Staged / Unstaged section headers when split mode is enabled.
+								if w.settingsSnapshot().SplitStagedUnstaged && w.sourceSig.Peek().kind == sourceWorkingTree {
+									var staged, unstaged []int
+									for fi, f := range files {
+										if !w.fileVisible(fi) {
+											continue
+										}
+										if f.Section == diff.SectionStaged {
+											staged = append(staged, fi)
+										} else {
+											unstaged = append(unstaged, fi)
+										}
+									}
+									if len(staged) > 0 {
+										w.sectionHeader(w.t("diff.staged_changes"), len(staged), pal.viewed)
+										for _, fi := range staged {
+											w.fileCard(fi, files[fi])
+										}
+									}
+									if len(unstaged) > 0 {
+										w.sectionHeader(w.t("diff.unstaged_changes"), len(unstaged), pal.ref)
+										for _, fi := range unstaged {
+											w.fileCard(fi, files[fi])
+										}
+									}
+									return
+								}
+
+								for fi, f := range files {
+									if w.fileVisible(fi) {
+										w.fileCard(fi, f)
+									}
+								}
+							})
+						})
+					})
 				})
-			}, nil)
-
-			// Commit message / PR / MR / AI summary banners
+				w.scrollToPendingLocation(sv)
+				w.reviewMinimap(pal)
+			})
+		}, func() {
 			ui.Dynamic(func() {
-				src := w.sourceSig.Get()
-				cm := w.commitSig.Get()
-				_ = w.pullTick.Get()
-				_ = w.analysisTick.Get()
-
-				if src.kind == sourceCommit && cm != nil {
-					w.commitBanner(cm)
-				}
-				if src.kind == sourceCommits {
-					w.multiCommitBanner(pal, w.commitsSig.Get())
-				}
-				if src.kind == sourceBranch && src.ref != "" {
-					w.branchCompareBanner(pal, src.ref)
-				}
-				if src.kind == sourceStash && src.ref != "" {
-					w.stashBanner(pal, src.ref)
-				}
-				if src.kind == sourcePull && w.pr != nil && w.pr.meta != nil {
-					w.pullHeaderCard()
-				}
-				if src.kind == sourceMergeRequest && w.mr != nil && w.mr.meta != nil {
-					w.mrHeaderCard()
-				}
-			})
-
-			// File cards (grouped or flat)
-			ui.Dynamic(func() {
-				files := w.filesSig.Get()
-				_ = w.groupPrefSig.Get()
-				_ = w.viewedTick.Get()
-				_ = w.query.Get()
-				_ = w.finding.Get()
-				_ = w.filter.Get()
-
-				if len(files) == 0 {
+				_ = w.aiTick.Get()
+				_ = w.activeAISessionID.Get()
+				_ = w.filesSig.Get()
+				_ = w.loadingSig.Get()
+				_ = w.loadErrSig.Get()
+				pane := w.gitAnalysisPane.Get()
+				rt := w.activeAISession()
+				if rt == nil || rt.session.Source() != w.sourceSig.Get() {
 					return
 				}
-
-				src := w.sourceSig.Get()
-				if src.kind == sourceCommit || src.kind == sourceCommits || src.kind == sourceBranch || src.kind == sourceStash {
-					w.changedFilesCard(pal, files)
+				w.analysisRecordHeader(pal, rt, pane-1)
+				if w.loadingSig.Get() {
+					ui.Text(w.t("empty.loading_changes")).Style(s.Padding(8, 16), s.FontSize(fontSmall))
 				}
-
-				if len(w.groups) > 0 {
-					for gi, g := range w.groups {
-						var members []int
-						for fi, f := range files {
-							if f.group == gi && w.fileVisible(fi) {
-								members = append(members, fi)
-							}
-						}
-						if len(members) == 0 {
-							continue
-						}
-						w.groupHeaderCard(gi, g, members)
-						for _, fi := range members {
-							w.fileCard(fi, files[fi])
-						}
-					}
-					return
+				if err := w.loadErrSig.Get(); err != nil {
+					ui.Row().Style(s.Padding(8, 16), s.Gap(8), s.Wrap(true)).Children(func() {
+						ui.Text(w.t("ai.snapshot_unavailable")+" · "+err.Error()).Style(s.Grow(1), s.FontSize(fontSmall))
+						ui.Button(w.t("empty.try_again")).OnClick(w.refresh)
+					})
 				}
-
-				// Staged / Unstaged section headers when split mode is enabled.
-				if w.settingsSnapshot().SplitStagedUnstaged && w.sourceSig.Peek().kind == sourceWorkingTree {
-					var staged, unstaged []int
-					for fi, f := range files {
-						if !w.fileVisible(fi) {
-							continue
-						}
-						if f.Section == diff.SectionStaged {
-							staged = append(staged, fi)
-						} else {
-							unstaged = append(unstaged, fi)
-						}
-					}
-					if len(staged) > 0 {
-						w.sectionHeader(w.t("diff.staged_changes"), len(staged), pal.viewed)
-						for _, fi := range staged {
-							w.fileCard(fi, files[fi])
-						}
-					}
-					if len(unstaged) > 0 {
-						w.sectionHeader(w.t("diff.unstaged_changes"), len(unstaged), pal.ref)
-						for _, fi := range unstaged {
-							w.fileCard(fi, files[fi])
-						}
-					}
-					return
-				}
-
-				for fi, f := range files {
-					if w.fileVisible(fi) {
-						w.fileCard(fi, f)
-					}
+				if pane == 1 {
+					w.renderAIReviewView(pal, rt)
+				} else {
+					w.renderAIWalkthroughView(pal, rt)
 				}
 			})
-			})
-			})
-		})
-		w.reviewMinimap(pal)
 		})
 	})
 }
@@ -507,7 +548,7 @@ func (w *window) reviewMinimap(pal *palette) {
 					}
 					ratio := float32(max(0, min(totalLines, n.line))) / float32(totalLines)
 					ny := y + ratio*max(0, segH-3)
-					col := s.Hex("#3d87f5")
+					col := pal.blue
 					if n.critical {
 						col = pp.delBar
 					}
@@ -561,11 +602,11 @@ func (w *window) reviewMinimap(pal *palette) {
 func (w *window) expandedMarkdownSurface(f *fileState) {
 	pal := paletteFor(ui.Current().Theme())
 	ui.Column().Style(s.MaxWidth(960), s.Width(s.Fill), s.Margin(0, s.AutoMargin), s.Padding(18, 24, 40), s.Gap(12)).Children(func() {
-		ui.Row().Style(s.Padding(10, 14), s.Radius(10), s.Gap(8), s.Align(s.Center),
+		ui.Row().Style(s.Padding(10, 14), s.Radius(radiusMd), s.Gap(8), s.Align(s.Center),
 			s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
 			ui.Button(w.t("diff.back_to_diff")).OnClick(func() { w.expandedMD.Set(nil) })
 			fileIcon(f, 15)
-			ui.Text(f.Path).Style(s.Font(w.codeFont()), s.FontSize(13), s.FontWeight(s.Semibold), s.Grow(1), s.NoWrap(true))
+			ui.Text(f.Path).Style(s.Font(w.codeFont()), s.FontSize(fontSubhead), s.FontWeight(s.Semibold), s.Grow(1), s.NoWrap(true))
 			ui.Show(f.dirty, func() {
 				ui.PrimaryButton(w.t("diff.save")).OnClick(func() { w.saveFile(f) })
 			}, nil)
@@ -574,7 +615,7 @@ func (w *window) expandedMarkdownSurface(f *fileState) {
 				w.expandedMD.Set(nil)
 			})
 		})
-		ui.Box().Style(s.Padding(22, 26), s.Radius(10),
+		ui.Box().Style(s.Padding(22, 26), s.Radius(radiusMd),
 			s.Background(pal.codeBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
 			markdown.View(func() string {
 				if f.diffState != nil && f.diffState.New != nil {
@@ -589,100 +630,101 @@ func (w *window) expandedMarkdownSurface(f *fileState) {
 
 func (w *window) sectionHeader(title string, count int, col s.Color) {
 	ui.Row().Style(s.Padding(6, 4), s.Gap(8), s.Align(s.Center)).Children(func() {
-		ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(col))
+		ui.Box().Style(s.Width(8), s.Height(8), s.Radius(radiusXs), s.Background(col))
 		ui.Text(fmt.Sprintf("%s (%d)", title, count)).
-			Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
+			Style(s.FontSize(fontBody), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
 	})
 }
 
 func (w *window) commitBanner(cm *git.Commit) {
 	pal := paletteFor(ui.Current().Theme())
-	ui.Column().Style(s.Padding(14, 16), s.Radius(cardRadius), s.Gap(6),
+	ui.Column().Style(s.Padding(14, 16), s.Radius(radiusLg), s.Gap(6),
 		s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Text(cm.Subject).Style(s.FontSize(15), s.FontWeight(s.Bold), s.Grow(1))
-			ui.Text(cm.Short).Style(s.Font(w.codeFont()), s.FontSize(12), s.Padding(2, 7), s.Radius(6),
+			ui.Text(cm.Subject).Style(s.FontSize(fontHeading), s.FontWeight(s.Bold), s.Grow(1))
+			ui.Text(cm.Short).Style(s.Font(w.codeFont()), s.FontSize(fontBody), s.Padding(2, 7), s.Radius(radiusSm),
 				s.Background(pal.pill), s.TextColor(pal.ref))
+			if w.repo != nil {
+				w.commitActionsMenu(pal, *cm)
+			}
 		})
 		ui.Text(func() string { return fmt.Sprintf("%s · %s", cm.Author, w.formatRelativeTime(cm.Time)) }).
-			Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+			Style(s.FontSize(fontBody), s.TextColor(s.Palette.TextMuted))
 		if cm.Body != "" {
 			markdown.View(cm.Body, w.markdownOptions())
-		}
-		if w.repo != nil {
-			ui.Row().Style(s.Gap(6), s.PaddingTop(4), s.Wrap(true)).Children(func() {
-				ui.Button(w.t("git.ai_review")).OnClick(func() {
-					w.reviewWithAI()
-				})
-				ui.Button(w.t("git.ai_walkthrough")).OnClick(func() {
-					w.openCommitsSource([]string{cm.Hash}, 2)
-				})
-				ui.Button(w.t("git.cherry_pick")).OnClick(func() {
-					w.runGitAction(w.tf("git.notice_cherry_picked", cm.Short), func() (string, error) {
-						return w.repo.CherryPick(cm.Hash)
-					})
-				})
-				ui.Button(w.t("git.revert")).OnClick(func() {
-					w.runGitAction(w.tf("git.notice_reverted", cm.Short), func() (string, error) {
-						return w.repo.RevertCommit(cm.Hash)
-					})
-				})
-				ui.Button(w.t("git.new_branch")).OnClick(func() {
-					w.newBranchName.Set("")
-					w.newBranchBase.Set(cm.Hash)
-					w.newBranchOpen.Set(true)
-				})
-				ui.Button(w.t("git.new_tag")).OnClick(func() {
-					w.newTagName.Set("")
-					w.newTagRev.Set(cm.Hash)
-					w.newTagMsg.Set("")
-					w.newTagOpen.Set(true)
-				})
-				ui.Button(w.t("git.reset")).OnClick(func() {
-					w.resetTargetRev.Set(cm.Hash)
-					w.resetMode.Set(1)
-					w.resetDialogOpen.Set(true)
-				})
-				ui.Button(w.t("sidebar.copy_sha")).OnClick(func() {
-					if c := ui.Current(); c != nil {
-						c.WriteClipboard(cm.Hash)
-						c.Toast(w.tf("git.notice_copied", cm.Short))
-					}
-				})
-			})
 		}
 	})
 }
 
+func (w *window) commitActionsMenu(pal *palette, cm git.Commit) {
+	roostMoreMenu(pal, func() string { return w.t("sidebar.commit_actions") + " · " + cm.Short }, func(m *ui.Menu) {
+		m.Item(w.t("git.cherry_pick")).OnClick(func() {
+			w.askGitConfirm(w.t("git.cherry_pick"), w.tf("git.confirm_cherry_pick", cm.Short), func() {
+				w.runGitAction(w.tf("git.notice_cherry_picked", cm.Short), func() (string, error) {
+					return w.repo.CherryPick(cm.Hash)
+				})
+			})
+		})
+		m.Item(w.t("git.revert")).OnClick(func() {
+			w.askGitConfirm(w.t("git.revert"), w.tf("git.confirm_revert", cm.Short), func() {
+				w.runGitAction(w.tf("git.notice_reverted", cm.Short), func() (string, error) {
+					return w.repo.RevertCommit(cm.Hash)
+				})
+			})
+		})
+		m.Item(w.t("git.new_branch")).OnClick(func() {
+			w.newBranchName.Set("")
+			w.newBranchBase.Set(cm.Hash)
+			w.newBranchOpen.Set(true)
+		})
+		m.Item(w.t("git.new_tag")).OnClick(func() {
+			w.newTagName.Set("")
+			w.newTagRev.Set(cm.Hash)
+			w.newTagMsg.Set("")
+			w.newTagOpen.Set(true)
+		})
+		m.Item(w.t("git.reset")).OnClick(func() {
+			w.resetTargetRev.Set(cm.Hash)
+			w.resetMode.Set(1)
+			w.resetDialogOpen.Set(true)
+		})
+		m.Item(w.t("sidebar.copy_sha")).OnClick(func() {
+			if c := ui.Current(); c != nil {
+				c.WriteClipboard(cm.Hash)
+				c.Toast(w.tf("git.notice_copied", cm.Short))
+			}
+		})
+	})
+}
+
 func (w *window) multiCommitBanner(pal *palette, commits []git.Commit) {
-	ui.Column().Style(s.Padding(14, 16), s.Radius(cardRadius), s.Gap(8),
+	ui.Column().Style(s.Padding(14, 16), s.Radius(radiusLg), s.Gap(8),
 		s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Icon(iconCommit).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.Accent), s.NoShrink(true))
-			ui.Text(w.tf("git.multi_commits_title", len(commits))).Style(s.FontSize(15), s.FontWeight(s.Bold), s.Grow(1))
-			ui.PrimaryButton(w.t("git.ai_review")).OnClick(func() {
-				w.reviewWithAI()
-			})
-			ui.Button(w.t("git.ai_walkthrough")).OnClick(func() {
-				hashes := make([]string, 0, len(commits))
-				for _, cm := range commits {
-					hashes = append(hashes, cm.Hash)
-				}
-				w.openCommitsSource(hashes, 2)
-			})
+			ui.Text(w.tf("git.multi_commits_title", len(commits))).Style(s.FontSize(fontHeading), s.FontWeight(s.Bold), s.Grow(1))
 		})
+		if w.rangeNewSig.Peek() != "" {
+			ui.Text(w.t("git.combined"))
+		} else {
+			ui.Text(w.t("git.selected_patches"))
+		}
 		if len(commits) > 0 {
 			ui.Column().Style(s.Gap(3)).Children(func() {
 				maxShow := min(5, len(commits))
 				for _, cm := range commits[:maxShow] {
 					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-						ui.Text(cm.Short).Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(pal.ref), s.NoShrink(true))
-						ui.Text(cm.Subject).Style(s.FontSize(12), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-						ui.Text(cm.Author).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+						ui.Text(cm.Short).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(pal.ref), s.NoShrink(true))
+						ui.Text(cm.Subject).Style(s.FontSize(fontBody), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+						ui.Text(cm.Author).Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 					})
 				}
 				if len(commits) > maxShow {
-					ui.Text(fmt.Sprintf("+%d", len(commits)-maxShow)).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+					ui.Button(fmt.Sprintf("+%d", len(commits)-maxShow)).Menu(func(m *ui.Menu) {
+						for _, cm := range commits[maxShow:] {
+							m.Item(cm.Short + " · " + cm.Subject).Disabled(true)
+						}
+					})
 				}
 			})
 		}
@@ -692,32 +734,36 @@ func (w *window) multiCommitBanner(pal *palette, commits []git.Commit) {
 func fileStatusLetter(st diff.Status, pal *palette) (string, s.Color) {
 	switch st {
 	case diff.Added, diff.Untracked:
-		return string(st), pal.addText
+		return statusLetter(st), pal.addText
 	case diff.Deleted:
-		return string(st), pal.delText
+		return statusLetter(st), pal.delText
 	default:
-		return string(st), pal.ref
+		return statusLetter(st), pal.ref
 	}
 }
 
-func (w *window) changedFilesCard(pal *palette, files []*fileState) {
+func (w *window) changedFilesCard(pal *palette, files, visible []*fileState) {
 	totalAdd, totalDel := 0, 0
-	for _, f := range files {
+	for _, f := range visible {
 		totalAdd += f.Additions
 		totalDel += f.Deletions
 	}
 	open := w.gitChangedFilesOpen.Get()
+	label := w.tf("diff.changed_files", len(visible))
+	if len(visible) != len(files) {
+		label = w.tf("diff.changed_files_filtered", len(visible), len(files))
+	}
 	ui.Column().Style(
 		s.Width(s.Fill),
-		s.Radius(cardRadius),
+		s.Radius(radiusLg),
 		s.Background(pal.codeBg),
 		s.BorderWidth(1),
 		s.BorderColor(pal.cardBorder),
 	).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Padding(8, 12), s.Gap(8), s.Align(s.Center),
 			s.Background(pal.headerBg)).Children(func() {
-			ui.ButtonBase().Label(w.tf("diff.changed_files", len(files))).
-				Style(s.Grow(1), s.MinWidth(0), s.Padding(2, 4), s.Radius(6), s.Hover(s.Background(pal.hover))).
+			ui.ButtonBase().Label(label).
+				Style(s.Grow(1), s.MinWidth(0), s.Padding(2, 4), s.Radius(radiusSm), s.Hover(s.Background(pal.hover))).
 				OnClick(func() { w.gitChangedFilesOpen.Update(func(v bool) bool { return !v }) }).
 				Children(func() {
 					ui.Row().Style(s.Width(s.Fill), s.Justify(s.Start), s.Align(s.Center), s.Gap(6)).Children(func() {
@@ -727,14 +773,14 @@ func (w *window) changedFilesCard(pal *palette, files []*fileState) {
 						}
 						ui.Icon(chev).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 						ui.Icon(iconTree).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.Accent), s.NoShrink(true))
-						ui.Text(w.tf("diff.changed_files", len(files))).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.SingleLine(true))
+						ui.Text(label).Style(s.FontSize(fontBody), s.FontWeight(s.Semibold), s.SingleLine(true))
 						if totalAdd > 0 || totalDel > 0 {
-							ui.Row().Style(s.Gap(4), s.Padding(1, 6), s.Radius(5), s.Background(pal.pill)).Children(func() {
+							ui.Row().Style(s.Gap(4), s.Padding(1, 6), s.Radius(radiusSm), s.Background(pal.pill)).Children(func() {
 								if totalAdd > 0 {
-									ui.Textf("+%d", totalAdd).Style(s.Font(w.codeFont()), s.FontSize(10), s.FontWeight(s.Bold), s.TextColor(pal.addText))
+									ui.Textf("+%d", totalAdd).Style(s.Font(w.codeFont()), s.FontSize(fontMicro), s.FontWeight(s.Bold), s.TextColor(pal.addText))
 								}
 								if totalDel > 0 {
-									ui.Textf("−%d", totalDel).Style(s.Font(w.codeFont()), s.FontSize(10), s.FontWeight(s.Bold), s.TextColor(pal.delText))
+									ui.Textf("−%d", totalDel).Style(s.Font(w.codeFont()), s.FontSize(fontMicro), s.FontWeight(s.Bold), s.TextColor(pal.delText))
 								}
 							})
 						}
@@ -743,35 +789,40 @@ func (w *window) changedFilesCard(pal *palette, files []*fileState) {
 			ui.Button(w.t("diff.collapse_all")).OnClick(func() { w.setAllCollapsed(true) })
 			ui.Button(w.t("diff.expand_all")).OnClick(func() { w.setAllCollapsed(false) })
 		})
-		if open {
+		if open && len(visible) == 0 {
+			ui.Row().Style(s.Width(s.Fill), s.Padding(10, 12), s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Text(w.t("sidebar.no_matches")).Style(s.FontSize(fontBody), s.TextColor(s.Palette.TextMuted), s.Grow(1))
+				ui.Button(w.t("sidebar.clear_filters")).OnClick(w.clearFileFilters)
+			})
+		} else if open {
 			ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(220)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(4, 8, 8), s.Gap(1)).Children(func() {
-					for _, f := range files {
+					for _, f := range visible {
 						fileItem := f
 						dir, base := splitDirBase(fileItem.Path)
 						stCh, stCol := fileStatusLetter(fileItem.Status, pal)
 						ui.ButtonBase().Label(fileItem.Path).Style(
-							s.Width(s.Fill), s.Padding(4, 8), s.Radius(6),
+							s.Width(s.Fill), s.Padding(4, 8), s.Radius(radiusSm),
 							s.Hover(s.Background(pal.hover)),
 						).OnClick(func() {
 							w.jumpToFileLine(fileItem.Path, 0)
 						}).Children(func() {
 							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-								ui.Text(stCh).Style(s.Font(w.codeFont()), s.FontSize(10), s.FontWeight(s.Bold),
+								ui.Text(stCh).Style(s.Font(w.codeFont()), s.FontSize(fontMicro), s.FontWeight(s.Bold),
 									s.Width(14), s.TextColor(stCol), s.NoShrink(true))
 								fileIcon(fileItem, 13)
 								if dir != "" {
-									ui.Text(dir).Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(s.Palette.TextMuted),
+									ui.Text(dir).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted),
 										s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 								}
-								ui.Text(base).Style(s.Font(w.codeFont()), s.FontSize(11), s.FontWeight(s.Semibold),
+								ui.Text(base).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.FontWeight(s.Semibold),
 									s.SingleLine(true), s.NoShrink(true))
 								ui.Box().Style(s.Grow(1))
 								if fileItem.Additions > 0 {
-									ui.Textf("+%d", fileItem.Additions).Style(s.Font(w.codeFont()), s.FontSize(10), s.TextColor(pal.addText), s.NoShrink(true))
+									ui.Textf("+%d", fileItem.Additions).Style(s.Font(w.codeFont()), s.FontSize(fontMicro), s.TextColor(pal.addText), s.NoShrink(true))
 								}
 								if fileItem.Deletions > 0 {
-									ui.Textf("−%d", fileItem.Deletions).Style(s.Font(w.codeFont()), s.FontSize(10), s.TextColor(pal.delText), s.NoShrink(true))
+									ui.Textf("−%d", fileItem.Deletions).Style(s.Font(w.codeFont()), s.FontSize(fontMicro), s.TextColor(pal.delText), s.NoShrink(true))
 								}
 								if w.isViewed(fileItem.File) {
 									ui.Icon(iconCheckCircle).Style(s.Width(12), s.Height(12), s.TextColor(pal.viewed), s.NoShrink(true))
@@ -789,12 +840,12 @@ func (w *window) fileCard(idx int, f *fileState) {
 	pal := paletteFor(ui.Current().Theme())
 
 	ui.Column().Ref(&f.cardEl).Style(
-		s.Radius(cardRadius),
+		s.Radius(radiusLg),
 		s.Overflow(s.Clip),
 		s.Background(pal.codeBg),
 		s.BorderWidth(1),
 		s.BorderColor(pal.cardBorder),
-		s.Shadow(s.BoxShadow{Y: 2, Blur: 10, Color: s.RGBA(14, 20, 48, 0.05)}),
+		s.Shadow(shadowCard(pal)),
 	).Children(func() {
 		w.fileHeader(idx, f)
 		w.fileNotesBanner(f)
@@ -809,7 +860,7 @@ func (w *window) fileCard(idx int, f *fileState) {
 				s.BorderColor(pal.delText.Alpha(0.25)),
 			).Children(func() {
 				ui.Icon(iconAlert).Style(s.Width(14), s.Height(14), s.TextColor(pal.delText))
-				ui.Text(w.t("diff.merge_conflict")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(pal.delText), s.Grow(1))
+				ui.Text(w.t("diff.merge_conflict")).Style(s.FontSize(fontBody), s.FontWeight(s.Semibold), s.TextColor(pal.delText), s.Grow(1))
 				ui.Button(w.t("git.accept_ours")).OnClick(func() {
 					w.runGitAction("Accepted ours for "+f.Path, func() (string, error) {
 						return "", w.repo.ResolveConflictFile(f.Path, "ours")
@@ -848,7 +899,7 @@ func (w *window) fileNotesBanner(f *fileState) {
 					ui.Icon(iconSparkle).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.Accent), s.MarginTop(2), s.NoShrink(true))
 					ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
 						if fn.Critical {
-							ui.Text(w.t("diff.critical")).Style(s.FontSize(10), s.FontWeight(s.Semibold), s.Padding(1, 5), s.Radius(4),
+							ui.Text(w.t("diff.critical")).Style(s.FontSize(fontMicro), s.FontWeight(s.Semibold), s.Padding(1, 5), s.Radius(radiusXs),
 								s.Background(pal.delBg), s.TextColor(pal.delText))
 						}
 						markdown.View(fn.Text, w.markdownOptions())
@@ -873,12 +924,12 @@ func (w *window) fileHeader(idx int, f *fileState) {
 	ui.Row().Style(s.Padding(8, 12), s.Gap(8), s.Align(s.Center),
 		s.Background(pal.headerBg), s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.cardBorder)).Children(func() {
 		if f.Section == diff.SectionStaged {
-			ui.Box().Style(s.Width(3), s.Height(16), s.Radius(2), s.Background(pal.viewed), s.NoShrink(true))
+			ui.Box().Style(s.Width(3), s.Height(16), s.Radius(radiusXs), s.Background(pal.viewed), s.NoShrink(true))
 		} else if f.Section == diff.SectionUnstaged {
-			ui.Box().Style(s.Width(3), s.Height(16), s.Radius(2), s.Background(pal.ref), s.NoShrink(true))
+			ui.Box().Style(s.Width(3), s.Height(16), s.Radius(radiusXs), s.Background(pal.ref), s.NoShrink(true))
 		}
 		// Collapse toggle
-		ui.ButtonBase().Label("Toggle file").Style(s.Padding(2, 4), s.Radius(5), s.Hover(s.Background(pal.hover))).
+		ui.ButtonBase().Label(func() string { return w.t("diff.toggle_file") }).Style(s.Padding(2, 4), s.Radius(radiusSm), s.Hover(s.Background(pal.hover))).
 			OnClick(func() { f.collapsed.Update(func(v bool) bool { return !v }) }).Children(func() {
 			ui.Icon(func() *ui.SVG {
 				if f.collapsed.Get() {
@@ -893,27 +944,27 @@ func (w *window) fileHeader(idx int, f *fileState) {
 		// File path (muted dir + bold filename + rename pill) + dirty indicator
 		ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Shrink(1), s.Align(s.Center), s.Gap(6)).Children(func() {
 			if dir != "" {
-				ui.Text(dir).Style(s.Font(w.codeFont()), s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+				ui.Text(dir).Style(s.Font(w.codeFont()), s.FontSize(fontBody), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 			}
 			ui.Text(func() string {
 				if f.dirty.Get() {
 					return base + " •"
 				}
 				return base
-			}).Style(s.Font(w.codeFont()), s.FontSize(12), s.FontWeight(s.Bold), s.NoWrap(true), s.NoShrink(true))
+			}).Style(s.Font(w.codeFont()), s.FontSize(fontBody), s.FontWeight(s.Bold), s.NoWrap(true), s.NoShrink(true))
 			if f.OldPath != "" && f.OldPath != f.Path {
-				ui.Text(w.tf("diff.from_old", f.OldPath)).Style(s.Font(w.codeFont()), s.FontSize(10), s.Padding(1, 6), s.Radius(5),
+				ui.Text(w.tf("diff.from_old", f.OldPath)).Style(s.Font(w.codeFont()), s.FontSize(fontMicro), s.Padding(1, 6), s.Radius(radiusSm),
 					s.Background(pal.pill), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 			}
 		})
 
 		// Staged / Unstaged badge & Stage/Unstage button
 		if f.Section == diff.SectionStaged {
-			ui.Text(w.t("diff.staged_badge")).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.Padding(2, 6), s.Radius(5),
+			ui.Text(w.t("diff.staged_badge")).Style(s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.Padding(2, 6), s.Radius(radiusSm),
 				s.Background(pal.viewed.Alpha(0.14)), s.TextColor(pal.viewed))
 			ui.Button(w.t("diff.unstage")).OnClick(func() { w.unstageFile(f) })
 		} else if f.Section == diff.SectionUnstaged {
-			ui.Text(w.t("diff.unstaged_badge")).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.Padding(2, 6), s.Radius(5),
+			ui.Text(w.t("diff.unstaged_badge")).Style(s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.Padding(2, 6), s.Radius(radiusSm),
 				s.Background(pal.ref.Alpha(0.14)), s.TextColor(pal.ref))
 			ui.Button(w.t("diff.stage")).OnClick(func() { w.stageFile(f) })
 		}
@@ -970,12 +1021,12 @@ func (w *window) fileHeader(idx int, f *fileState) {
 
 		// Line counts
 		if f.Additions > 0 || f.Deletions > 0 {
-			ui.Row().Style(s.Gap(5), s.Padding(2, 7), s.Radius(6), s.Background(pal.pill)).Children(func() {
+			ui.Row().Style(s.Gap(5), s.Padding(2, 7), s.Radius(radiusSm), s.Background(pal.pill)).Children(func() {
 				if f.Additions > 0 {
-					ui.Textf("+%d", f.Additions).Style(s.Font(w.codeFont()), s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(pal.addText))
+					ui.Textf("+%d", f.Additions).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.FontWeight(s.Bold), s.TextColor(pal.addText))
 				}
 				if f.Deletions > 0 {
-					ui.Textf("−%d", f.Deletions).Style(s.Font(w.codeFont()), s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(pal.delText))
+					ui.Textf("−%d", f.Deletions).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.FontWeight(s.Bold), s.TextColor(pal.delText))
 				}
 			})
 		}
@@ -995,7 +1046,7 @@ func (w *window) fileHeader(idx int, f *fileState) {
 
 		// More file actions menu (Copy Path, Expand/Collapse Unchanged, Open in Editor)
 		ui.ButtonBase().Label(w.t("diff.file_actions")).Tooltip(w.t("diff.file_actions")).
-			Style(s.Padding(4), s.Radius(5), s.Hover(s.Background(pal.hover))).
+			Style(s.Padding(4), s.Radius(radiusSm), s.Hover(s.Background(pal.hover))).
 			Children(func() {
 				ui.Icon(iconMore).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.TextMuted))
 			}).
@@ -1048,7 +1099,7 @@ func (w *window) fileBody(f *fileState) {
 
 	if note := w.fileNote(f); note != "" {
 		ui.Row().Style(s.Padding(12, 16), s.Gap(10), s.Align(s.Center), s.Background(pal.gapBg)).Children(func() {
-			ui.Text(note).Style(s.FontSize(12), s.TextColor(pal.gapText), s.Grow(1))
+			ui.Text(note).Style(s.FontSize(fontBody), s.TextColor(pal.gapText), s.Grow(1))
 			if f.TooLarge && !f.Binary && !f.Directory && w.repo != nil {
 				ui.Button(w.t("diff.load_anyway")).OnClick(func() { w.forceLoadFile(f) })
 			}
@@ -1093,7 +1144,7 @@ func (w *window) fileBody(f *fileState) {
 				f.diffState = ds
 				return struct{}{}
 			})
-			dv := editor.DiffView(ds).Style(s.Width(s.Fill))
+			dv := editor.DiffView(ds).Ref(&f.diffEl).Style(s.Width(s.Fill))
 			dv.OnPointer(func(ev ui.PointerEvent) {
 				if ev.Kind == ui.PointerPress && ev.Button == 0 && (ev.Mods&ui.Cmd != 0) {
 					w.lookupDefinitionAtCursor(f)
@@ -1234,7 +1285,7 @@ func (w *window) stageHunk(f *fileState, h editor.DiffHunk) {
 		err := repo.StagePatch(patch)
 		w.postUI(func() {
 			if err != nil {
-				w.toast(w.tf("diff.stage_hunk_failed", err.Error()))
+				w.toastErr("diff.stage_hunk_failed", err)
 				return
 			}
 			if c := ui.Current(); c != nil {
@@ -1262,7 +1313,7 @@ func (w *window) unstageHunk(f *fileState, h editor.DiffHunk) {
 		err := repo.UnstagePatch(patch)
 		w.postUI(func() {
 			if err != nil {
-				w.toast(w.tf("diff.unstage_hunk_failed", err.Error()))
+				w.toastErr("diff.unstage_hunk_failed", err)
 				return
 			}
 			if c := ui.Current(); c != nil {
@@ -1290,7 +1341,7 @@ func (w *window) discardHunk(f *fileState, h editor.DiffHunk) {
 		err := repo.DiscardPatch(patch)
 		w.postUI(func() {
 			if err != nil {
-				w.toast(w.tf("diff.discard_hunk_failed", err.Error()))
+				w.toastErr("diff.discard_hunk_failed", err)
 				return
 			}
 			w.toast(w.tf("diff.discarded_hunk", p))
@@ -1333,8 +1384,8 @@ func (w *window) imageDiffView(f *fileState, pal *palette) {
 						sign = ""
 						col = pal.addText
 					}
-					ui.Textf("%s%d%% size", sign, delta).Style(s.Font(w.codeFont()), s.FontSize(11),
-						s.Padding(2, 7), s.Radius(6), s.Background(pal.pill), s.TextColor(col))
+					ui.Textf("%s%d%% size", sign, delta).Style(s.Font(w.codeFont()), s.FontSize(fontSmall),
+						s.Padding(2, 7), s.Radius(radiusSm), s.Background(pal.pill), s.TextColor(col))
 				}
 			})
 		}
@@ -1344,18 +1395,18 @@ func (w *window) imageDiffView(f *fileState, pal *palette) {
 			if !both || m == 0 {
 				ui.Row().Style(s.Gap(16), s.Align(s.Start)).Children(func() {
 					if f.oldImage != nil {
-						ui.Column().Style(s.Gap(6), s.Grow(1), s.Padding(10), s.Radius(8),
+						ui.Column().Style(s.Gap(6), s.Grow(1), s.Padding(10), s.Radius(radiusMd),
 							s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
 							ui.Text(w.t("diff.before")+" · "+imageMetaLabel(f.oldImage, f.oldSize)).
-								Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(pal.delText))
+								Style(s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.TextColor(pal.delText))
 							ui.Image(f.oldImage).Style(s.MaxWidth(460), s.MaxHeight(360))
 						})
 					}
 					if f.newImage != nil {
-						ui.Column().Style(s.Gap(6), s.Grow(1), s.Padding(10), s.Radius(8),
+						ui.Column().Style(s.Gap(6), s.Grow(1), s.Padding(10), s.Radius(radiusMd),
 							s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
 							ui.Text(w.t("diff.after")+" · "+imageMetaLabel(f.newImage, f.newSize)).
-								Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(pal.addText))
+								Style(s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.TextColor(pal.addText))
 							ui.Image(f.newImage).Style(s.MaxWidth(460), s.MaxHeight(360))
 						})
 					}
@@ -1366,7 +1417,7 @@ func (w *window) imageDiffView(f *fileState, pal *palette) {
 			if m == 1 {
 				var box ui.Element
 				ui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
-					box = ui.Box().Style(s.Width(s.Fill), s.Height(360), s.Radius(8), s.Overflow(s.Clip),
+					box = ui.Box().Style(s.Width(s.Fill), s.Height(360), s.Radius(radiusMd), s.Overflow(s.Clip),
 						s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).
 						Draw(func(p *ui.Painter, r ui.Rect) {
 							splitX := r.X + r.W*float32(pos.Peek())
@@ -1376,7 +1427,7 @@ func (w *window) imageDiffView(f *fileState, pal *palette) {
 							p.Clip(ui.Rect{X: splitX, Y: r.Y, W: max(0, r.X+r.W-splitX), H: r.H}, 0, func() {
 								p.Image(f.newImage, r, ui.Contain)
 							})
-							p.Line(splitX, r.Y, splitX, r.Y+r.H, 2, s.Hex("#3d87f5"))
+							p.Line(splitX, r.Y, splitX, r.Y+r.H, 2, pal.blue)
 						}).
 						OnPointer(func(ev ui.PointerEvent) {
 							if ev.Kind == ui.PointerPress || (ev.Kind == ui.PointerMove && ev.Button == 0) {
@@ -1391,9 +1442,9 @@ func (w *window) imageDiffView(f *fileState, pal *palette) {
 						box.Repaint()
 					})
 					ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-						ui.Text(w.t("diff.before")).Style(s.FontSize(11), s.TextColor(pal.delText))
+						ui.Text(w.t("diff.before")).Style(s.FontSize(fontSmall), s.TextColor(pal.delText))
 						ui.Slider(pos, 0, 1).Style(s.Grow(1))
-						ui.Text(w.t("diff.after")).Style(s.FontSize(11), s.TextColor(pal.addText))
+						ui.Text(w.t("diff.after")).Style(s.FontSize(fontSmall), s.TextColor(pal.addText))
 					})
 				})
 				return
@@ -1401,7 +1452,7 @@ func (w *window) imageDiffView(f *fileState, pal *palette) {
 
 			// Onion Skin
 			ui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
-				ui.Box().Style(s.Width(s.Fill), s.Height(360), s.Radius(8), s.Overflow(s.Clip),
+				ui.Box().Style(s.Width(s.Fill), s.Height(360), s.Radius(radiusMd), s.Overflow(s.Clip),
 					s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).
 					Draw(func(p *ui.Painter, r ui.Rect) {
 						p.Image(f.oldImage, r, ui.Contain)
@@ -1411,9 +1462,9 @@ func (w *window) imageDiffView(f *fileState, pal *palette) {
 							s.Opacity(func() float32 { return float32(alpha.Get()) }))
 					})
 				ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-					ui.Text(w.t("diff.before")).Style(s.FontSize(11), s.TextColor(pal.delText))
+					ui.Text(w.t("diff.before")).Style(s.FontSize(fontSmall), s.TextColor(pal.delText))
 					ui.Slider(alpha, 0, 1).Style(s.Grow(1))
-					ui.Text(w.t("diff.after")).Style(s.FontSize(11), s.TextColor(pal.addText))
+					ui.Text(w.t("diff.after")).Style(s.FontSize(fontSmall), s.TextColor(pal.addText))
 				})
 			})
 		})

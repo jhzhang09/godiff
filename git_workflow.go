@@ -230,9 +230,9 @@ func (w *window) gitRefsTree(pal *palette) {
 	})
 
 	// Top Quick Sync Card (Branch status + Fetch / Pull / Push)
-	ui.Column().Style(s.Margin(0, 10, 8), s.Padding(8, 10), s.Radius(10), s.Gap(6),
+	ui.Column().Style(s.Margin(0, 10, 8), s.Padding(8, 10), s.Radius(radiusMd), s.Gap(6),
 		s.Background(pal.codeBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder),
-		s.Shadow(s.BoxShadow{Y: 1, Blur: 4, Color: s.RGBA(14, 20, 48, 0.05)})).Children(func() {
+		s.Shadow(shadowHairline(pal))).Children(func() {
 		ui.Dynamic(func() {
 			st := w.branchStatusSig.Get()
 			lbl := st.Branch
@@ -243,23 +243,23 @@ func (w *window) gitRefsTree(pal *palette) {
 				ui.Show(w.gitBusy, func() {
 					ui.Spinner().Style(s.Width(12), s.Height(12))
 				}, func() {
-					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(pal.addBar), s.NoShrink(true))
+					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(radiusXs), s.Background(pal.addBar), s.NoShrink(true))
 					ui.Icon(iconBranch).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.Accent))
 				})
-				ui.Text(lbl).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+				ui.Text(lbl).Style(s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 				if st.Behind > 0 || st.Ahead > 0 {
-					ui.Text(fmt.Sprintf("↓%d ↑%d", st.Behind, st.Ahead)).Style(s.Font(w.codeFont()), s.FontSize(10), s.TextColor(s.Palette.TextMuted))
+					ui.Text(fmt.Sprintf("↓%d ↑%d", st.Behind, st.Ahead)).Style(s.Font(w.codeFont()), s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted))
 				}
 			})
 			ui.Row().Style(s.Gap(4)).Children(func() {
 				syncBtn := func(lbl string, onClick func()) {
 					ui.ButtonBase().Label(lbl).Style(
-						s.Grow(1), s.MinWidth(0), s.Height(26), s.Padding(0, 6), s.Radius(7),
+						s.Grow(1), s.MinWidth(0), s.Height(26), s.Padding(0, 6), s.Radius(radiusSm),
 						s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder),
 						s.Align(s.Center), s.Justify(s.Center),
 						s.Hover(s.Background(pal.hover)),
 					).Disabled(w.gitBusy).OnClick(onClick).Children(func() {
-						ui.Text(lbl).Style(s.FontSize(11), s.FontWeight(s.Medium), s.SingleLine(true),
+						ui.Text(lbl).Style(s.FontSize(fontSmall), s.FontWeight(s.Medium), s.SingleLine(true),
 							s.TextColor(func() s.Color {
 								if w.gitBusy.Get() {
 									return s.Palette.TextMuted
@@ -304,9 +304,9 @@ func (w *window) gitRefsTree(pal *palette) {
 
 	// Notice / Error banner inside sidebar (with dismiss × and Stash & Switch on checkout conflict)
 	ui.Show(func() bool { return w.gitErr.Get() != "" }, func() {
-		ui.Column().Style(s.Margin(0, 10, 6), s.Padding(8, 10), s.Radius(7), s.Gap(6), s.Background(pal.delBg)).Children(func() {
+		ui.Column().Style(s.Margin(0, 10, 6), s.Padding(8, 10), s.Radius(radiusSm), s.Gap(6), s.Background(pal.delBg)).Children(func() {
 			ui.Row().Style(s.Gap(6), s.Align(s.Start)).Children(func() {
-				ui.Text(w.gitErr).Style(s.FontSize(11), s.TextColor(pal.delText), s.Grow(1))
+				ui.Text(w.gitErr).Style(s.FontSize(fontSmall), s.TextColor(pal.delText), s.Grow(1))
 				ui.Button("×").Tooltip(w.t("git.dismiss")).OnClick(func() {
 					w.gitErr.Set("")
 					w.gitCheckoutFailedBranch.Set("")
@@ -333,8 +333,8 @@ func (w *window) gitRefsTree(pal *palette) {
 		})
 	}, nil)
 	ui.Show(func() bool { return w.gitNotice.Get() != "" && w.gitErr.Get() == "" }, func() {
-		ui.Row().Style(s.Margin(0, 10, 6), s.Padding(6, 10), s.Radius(7), s.Gap(6), s.Align(s.Center), s.Background(pal.addBg)).Children(func() {
-			ui.Text(w.gitNotice).Style(s.FontSize(11), s.TextColor(pal.addText), s.Grow(1))
+		ui.Row().Style(s.Margin(0, 10, 6), s.Padding(6, 10), s.Radius(radiusSm), s.Gap(6), s.Align(s.Center), s.Background(pal.addBg)).Children(func() {
+			ui.Text(w.gitNotice).Style(s.FontSize(fontSmall), s.TextColor(pal.addText), s.Grow(1))
 			ui.Button("×").Tooltip(w.t("git.dismiss")).OnClick(func() { w.gitNotice.Set("") })
 		})
 	}, nil)
@@ -359,7 +359,7 @@ func (w *window) gitRefsTree(pal *palette) {
 				// Scope Pins: All / HEAD
 				renderPin := func(label, targetRef string, active bool) {
 					ui.ButtonBase().Label(label).Style(
-						s.Width(s.Fill), s.Padding(5, 8, 5, 4), s.Radius(8),
+						s.Width(s.Fill), s.Padding(5, 8, 5, 4), s.Radius(radiusMd),
 						s.Background(func() s.Color {
 							if active {
 								return pal.rowSelected
@@ -372,7 +372,7 @@ func (w *window) gitRefsTree(pal *palette) {
 						w.setGitLogFilter(targetRef)
 					}).Children(func() {
 						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-							ui.Box().Style(s.Width(3), s.Height(14), s.Radius(2), s.NoShrink(true),
+							ui.Box().Style(s.Width(3), s.Height(14), s.Radius(radiusXs), s.NoShrink(true),
 								s.Background(func() s.Color {
 									if active {
 										return s.Palette.Accent
@@ -385,7 +385,7 @@ func (w *window) gitRefsTree(pal *palette) {
 								}
 								return s.Palette.TextMuted
 							}))
-							ui.Text(label).Style(s.FontSize(12), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+							ui.Text(label).Style(s.FontSize(fontBody), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
 								s.FontWeight(func() s.Weight {
 									if active {
 										return s.Semibold
@@ -423,7 +423,7 @@ func (w *window) gitRefsTree(pal *palette) {
 
 				renderSectionHeader := func(title string, openSig *ui.Signal[bool], onAdd func(), addTip string) {
 					ui.Row().Style(s.Width(s.Fill), s.Padding(8, 4, 2), s.Align(s.Center), s.Gap(4)).Children(func() {
-						ui.ButtonBase().Label(title).Style(s.Grow(1), s.MinWidth(0), s.Padding(3, 4), s.Radius(5), s.Hover(s.Background(pal.hover))).OnClick(func() {
+						ui.ButtonBase().Label(title).Style(s.Grow(1), s.MinWidth(0), s.Padding(3, 4), s.Radius(radiusSm), s.Hover(s.Background(pal.hover))).OnClick(func() {
 							openSig.Update(func(v bool) bool { return !v })
 						}).Children(func() {
 							ui.Row().Style(s.Width(s.Fill), s.Justify(s.Start), s.Align(s.Center), s.Gap(4)).Children(func() {
@@ -433,12 +433,12 @@ func (w *window) gitRefsTree(pal *palette) {
 									}
 									return iconChevronRight
 								}).Style(s.Width(11), s.Height(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-								ui.Text(title).Style(s.FontSize(10), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+								ui.Text(title).Style(s.FontSize(fontMicro), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 							})
 						})
 						if onAdd != nil {
 							ui.ButtonBase().Label(addTip).Tooltip(addTip).
-								Style(s.Padding(2, 4), s.Radius(5), s.NoShrink(true), s.Hover(s.Background(pal.hover))).
+								Style(s.Padding(2, 4), s.Radius(radiusSm), s.NoShrink(true), s.Hover(s.Background(pal.hover))).
 								OnClick(onAdd).
 								Children(func() {
 									ui.Icon(iconPlus).Style(s.Width(11), s.Height(11), s.TextColor(s.Palette.TextMuted))
@@ -454,7 +454,7 @@ func (w *window) gitRefsTree(pal *palette) {
 					ui.Row().Style(
 						s.Width(s.Fill),
 						s.Padding(4, 6, 4, 4+indent),
-						s.Radius(8),
+						s.Radius(radiusMd),
 						s.Align(s.Center),
 						s.Gap(6),
 						s.Background(func() s.Color {
@@ -465,7 +465,7 @@ func (w *window) gitRefsTree(pal *palette) {
 						}),
 						s.Hover(s.Background(pal.hover)),
 					).Children(func() {
-						ui.Box().Style(s.Width(3), s.Height(14), s.Radius(2), s.NoShrink(true),
+						ui.Box().Style(s.Width(3), s.Height(14), s.Radius(radiusXs), s.NoShrink(true),
 							s.Background(func() s.Color {
 								if isFiltered {
 									return s.Palette.Accent
@@ -477,7 +477,7 @@ func (w *window) gitRefsTree(pal *palette) {
 						}).Children(func() {
 							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(5)).Children(func() {
 								if br.Current {
-									ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(pal.addBar), s.NoShrink(true))
+									ui.Box().Style(s.Width(6), s.Height(6), s.Radius(radiusXs), s.Background(pal.addBar), s.NoShrink(true))
 								} else {
 									ui.Icon(iconBranch).Style(s.Width(12), s.Height(12), s.NoShrink(true), s.TextColor(func() s.Color {
 										if isFiltered {
@@ -486,7 +486,7 @@ func (w *window) gitRefsTree(pal *palette) {
 										return s.Palette.TextMuted
 									}))
 								}
-								ui.Text(leaf.display).Style(s.FontSize(12), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+								ui.Text(leaf.display).Style(s.FontSize(fontBody), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
 									s.FontWeight(func() s.Weight {
 										if br.Current || isFiltered {
 											return s.Semibold
@@ -507,14 +507,14 @@ func (w *window) gitRefsTree(pal *palette) {
 									if br.Behind > 0 {
 										ab += fmt.Sprintf("↓%d", br.Behind)
 									}
-									ui.Text(strings.TrimSpace(ab)).Style(s.Font(w.codeFont()), s.FontSize(10), s.TextColor(pal.ref), s.NoShrink(true))
+									ui.Text(strings.TrimSpace(ab)).Style(s.Font(w.codeFont()), s.FontSize(fontMicro), s.TextColor(pal.ref), s.NoShrink(true))
 								}
-								ui.Text(br.Hash).Style(s.Font(w.codeFont()), s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+								ui.Text(br.Hash).Style(s.Font(w.codeFont()), s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 							})
 						})
 
 						ui.ButtonBase().Label(w.t("git.branch_actions")).Tooltip(w.t("git.branch_actions")).
-							Style(s.Padding(2, 4), s.Radius(5), s.NoShrink(true), s.Hover(s.Background(pal.hover))).
+							Style(s.Padding(2, 4), s.Radius(radiusSm), s.NoShrink(true), s.Hover(s.Background(pal.hover))).
 							Children(func() {
 								ui.Icon(iconMore).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.TextMuted))
 							}).
@@ -615,7 +615,7 @@ func (w *window) gitRefsTree(pal *palette) {
 						ui.ButtonBase().Label(d.name).Style(
 							s.Width(s.Fill),
 							s.Padding(4, 8, 4, 10+indent),
-							s.Radius(7),
+							s.Radius(radiusSm),
 							s.Hover(s.Background(pal.hover)),
 						).OnClick(func() {
 							w.gitClosedRefDirs[d.key] = !w.gitClosedRefDirs[d.key]
@@ -630,8 +630,8 @@ func (w *window) gitRefsTree(pal *palette) {
 								}
 								ui.Icon(chev).Style(s.Width(10), s.Height(10), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 								ui.Icon(fld).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-								ui.Text(d.name).Style(s.FontSize(12), s.FontWeight(s.Medium), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-								ui.Text(fmt.Sprintf("%d", d.count)).Style(s.Font(w.codeFont()), s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+								ui.Text(d.name).Style(s.FontSize(fontBody), s.FontWeight(s.Medium), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+								ui.Text(fmt.Sprintf("%d", d.count)).Style(s.Font(w.codeFont()), s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 							})
 						})
 						if expanded {
@@ -677,12 +677,12 @@ func (w *window) gitRefsTree(pal *palette) {
 				}, w.t("git.new_tag"))
 				if w.gitTagsOpen.Get() {
 					if len(filteredTags) == 0 {
-						ui.Text(w.t("git.no_tags")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Padding(2, 12))
+						ui.Text(w.t("git.no_tags")).Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted), s.Padding(2, 12))
 					} else {
 						for _, tg := range filteredTags {
 							tItem := tg
 							isTagFiltered := filterRef == tItem.Name
-							ui.Row().Style(s.Width(s.Fill), s.Padding(4, 6, 4, 4), s.Radius(8), s.Align(s.Center), s.Gap(6),
+							ui.Row().Style(s.Width(s.Fill), s.Padding(4, 6, 4, 4), s.Radius(radiusMd), s.Align(s.Center), s.Gap(6),
 								s.Background(func() s.Color {
 									if isTagFiltered {
 										return pal.rowSelected
@@ -690,7 +690,7 @@ func (w *window) gitRefsTree(pal *palette) {
 									return s.Transparent
 								}),
 								s.Hover(s.Background(pal.hover))).Children(func() {
-								ui.Box().Style(s.Width(3), s.Height(14), s.Radius(2), s.NoShrink(true),
+								ui.Box().Style(s.Width(3), s.Height(14), s.Radius(radiusXs), s.NoShrink(true),
 									s.Background(func() s.Color {
 										if isTagFiltered {
 											return s.Palette.Accent
@@ -703,12 +703,12 @@ func (w *window) gitRefsTree(pal *palette) {
 								}).Children(func() {
 									ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 										ui.Icon(iconTag).Style(s.Width(12), s.Height(12), s.TextColor(pal.ref), s.NoShrink(true))
-										ui.Text(tItem.Name).Style(s.FontSize(12), s.FontWeight(s.Medium), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-										ui.Text(tItem.Hash).Style(s.Font(w.codeFont()), s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+										ui.Text(tItem.Name).Style(s.FontSize(fontBody), s.FontWeight(s.Medium), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+										ui.Text(tItem.Hash).Style(s.Font(w.codeFont()), s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 									})
 								})
 								ui.ButtonBase().Label(w.t("git.tag_actions")).Tooltip(w.t("git.tag_actions")).
-									Style(s.Padding(2, 4), s.Radius(5), s.NoShrink(true), s.Hover(s.Background(pal.hover))).
+									Style(s.Padding(2, 4), s.Radius(radiusSm), s.NoShrink(true), s.Hover(s.Background(pal.hover))).
 									Children(func() {
 										ui.Icon(iconMore).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.TextMuted))
 									}).
@@ -756,13 +756,13 @@ func (w *window) gitRefsTree(pal *palette) {
 				}, w.t("git.stash_save"))
 				if w.gitStashesOpen.Get() {
 					if len(filteredStashes) == 0 {
-						ui.Text(w.t("git.no_stashes")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Padding(2, 12))
+						ui.Text(w.t("git.no_stashes")).Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted), s.Padding(2, 12))
 					} else {
 						src := w.sourceSig.Get()
 						for _, st := range filteredStashes {
 							entry := st
 							isStashSel := src.kind == sourceStash && src.ref == entry.Ref
-							ui.Row().Style(s.Width(s.Fill), s.Padding(4, 6, 4, 4), s.Radius(8), s.Align(s.Center), s.Gap(6),
+							ui.Row().Style(s.Width(s.Fill), s.Padding(4, 6, 4, 4), s.Radius(radiusMd), s.Align(s.Center), s.Gap(6),
 								s.Background(func() s.Color {
 									if isStashSel {
 										return pal.rowSelected
@@ -770,7 +770,7 @@ func (w *window) gitRefsTree(pal *palette) {
 									return s.Transparent
 								}),
 								s.Hover(s.Background(pal.hover))).Children(func() {
-								ui.Box().Style(s.Width(3), s.Height(14), s.Radius(2), s.NoShrink(true),
+								ui.Box().Style(s.Width(3), s.Height(14), s.Radius(radiusXs), s.NoShrink(true),
 									s.Background(func() s.Color {
 										if isStashSel {
 											return s.Palette.Accent
@@ -783,16 +783,16 @@ func (w *window) gitRefsTree(pal *palette) {
 									ui.Column().Style(s.Width(s.Fill), s.Gap(1)).Children(func() {
 										ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Align(s.Center)).Children(func() {
 											ui.Icon(iconStash).Style(s.Width(12), s.Height(12), s.TextColor(pal.ref), s.NoShrink(true))
-											ui.Text(entry.Ref).Style(s.Font(w.codeFont()), s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(pal.ref), s.NoShrink(true))
+											ui.Text(entry.Ref).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.TextColor(pal.ref), s.NoShrink(true))
 											if entry.Branch != "" {
-												ui.Text(entry.Branch).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+												ui.Text(entry.Branch).Style(s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 											}
 										})
-										ui.Text(entry.Message).Style(s.FontSize(11), s.SingleLine(true))
+										ui.Text(entry.Message).Style(s.FontSize(fontSmall), s.SingleLine(true))
 									})
 								})
 								ui.ButtonBase().Label(w.t("git.stashes")).Tooltip(w.t("git.stashes")).
-									Style(s.Padding(2, 4), s.Radius(5), s.NoShrink(true), s.Hover(s.Background(pal.hover))).
+									Style(s.Padding(2, 4), s.Radius(radiusSm), s.NoShrink(true), s.Hover(s.Background(pal.hover))).
 									Children(func() {
 										ui.Icon(iconMore).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.TextMuted))
 									}).
@@ -844,7 +844,7 @@ func (w *window) stashBanner(pal *palette, ref string) {
 			break
 		}
 	}
-	ui.Row().Style(s.Padding(12, 16), s.Radius(cardRadius), s.Gap(10), s.Align(s.Center),
+	ui.Row().Style(s.Padding(12, 16), s.Radius(radiusLg), s.Gap(10), s.Align(s.Center),
 		s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
 		ui.Icon(iconStash).Style(s.Width(18), s.Height(18), s.TextColor(pal.ref))
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
@@ -852,12 +852,12 @@ func (w *window) stashBanner(pal *palette, ref string) {
 			if found != nil && found.Message != "" {
 				title = found.Message
 			}
-			ui.Text(title).Style(s.FontSize(14), s.FontWeight(s.Bold), s.SingleLine(true))
+			ui.Text(title).Style(s.FontSize(fontSubhead), s.FontWeight(s.Bold), s.SingleLine(true))
 			meta := ref
 			if found != nil && found.Branch != "" {
 				meta += " · on " + found.Branch
 			}
-			ui.Text(meta).Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+			ui.Text(meta).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted))
 		})
 		ui.Button(w.t("git.ai_review")).OnClick(func() {
 			w.openAIForSource(source{kind: sourceStash, ref: ref}, aiModeReview, true)
@@ -900,12 +900,12 @@ func (w *window) branchCompareBanner(pal *palette, ref string) {
 	if cur == "" {
 		cur = "HEAD"
 	}
-	ui.Row().Style(s.Padding(12, 16), s.Radius(cardRadius), s.Gap(10), s.Align(s.Center),
+	ui.Row().Style(s.Padding(12, 16), s.Radius(radiusLg), s.Gap(10), s.Align(s.Center),
 		s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
 		ui.Icon(iconBranch).Style(s.Width(18), s.Height(18), s.TextColor(s.Palette.Accent), s.NoShrink(true))
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-			ui.Text(w.tf("git.comparing_branch", cur, ref)).Style(s.FontSize(14), s.FontWeight(s.Bold), s.SingleLine(true))
-			ui.Text(ref).Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+			ui.Text(w.tf("git.comparing_branch", cur, ref)).Style(s.FontSize(fontSubhead), s.FontWeight(s.Bold), s.SingleLine(true))
+			ui.Text(ref).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 		})
 		if ref != cur {
 			ui.PrimaryButton(w.t("git.checkout")).OnClick(func() {
@@ -953,18 +953,18 @@ func (w *window) gitReflogList(pal *palette) {
 				entries := w.gitReflogSig.Get()
 				for _, re := range entries {
 					item := re
-					ui.Row().Style(s.Width(s.Fill), s.Padding(6, 8), s.Radius(6), s.Align(s.Center), s.Gap(6),
+					ui.Row().Style(s.Width(s.Fill), s.Padding(6, 8), s.Radius(radiusSm), s.Align(s.Center), s.Gap(6),
 						s.Hover(s.Background(pal.hover))).Children(func() {
 						ui.ButtonBase().Label(item.Ref).Style(s.Grow(1), s.MinWidth(0)).OnClick(func() {
 							w.setSource(source{kind: sourceCommit, ref: item.Hash})
 						}).Children(func() {
 							ui.Column().Style(s.Width(s.Fill), s.Gap(1)).Children(func() {
 								ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-									ui.Text(item.Ref).Style(s.Font(w.codeFont()), s.FontSize(10), s.TextColor(pal.ref))
-									ui.Text(item.Hash).Style(s.Font(w.codeFont()), s.FontSize(10), s.TextColor(s.Palette.TextMuted))
-									ui.Text(item.Action).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.SingleLine(true))
+									ui.Text(item.Ref).Style(s.Font(w.codeFont()), s.FontSize(fontMicro), s.TextColor(pal.ref))
+									ui.Text(item.Hash).Style(s.Font(w.codeFont()), s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted))
+									ui.Text(item.Action).Style(s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.SingleLine(true))
 								})
-								ui.Text(item.Subject).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+								ui.Text(item.Subject).Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 							})
 						})
 						ui.Button(w.t("git.reset_short")).OnClick(func() {
@@ -995,8 +995,8 @@ func (w *window) conflictBanner(pal *palette) {
 				s.BorderColor(pal.delText.Alpha(0.35)),
 			).Children(func() {
 				ui.Icon(iconAlert).Style(s.Width(15), s.Height(15), s.TextColor(pal.delText))
-				ui.Text(strings.ToUpper(st.State) + " IN PROGRESS").Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(pal.delText))
-				ui.Text(w.t("git.conflict_hint")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.SingleLine(true))
+				ui.Text(strings.ToUpper(st.State) + " IN PROGRESS").Style(s.FontSize(fontBody), s.FontWeight(s.Bold), s.TextColor(pal.delText))
+				ui.Text(w.t("git.conflict_hint")).Style(s.FontSize(fontBody), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.SingleLine(true))
 				ui.PrimaryButton(w.t("git.continue")).OnClick(func() {
 					w.runGitAction("Continued "+st.State, func() (string, error) {
 						return w.repo.ContinueOperation()
@@ -1030,10 +1030,10 @@ func (w *window) gitStatusBar(pal *palette) {
 									col = pal.delText
 								}
 								ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-									ui.Text(entry.Time.Format("15:04:05")).Style(s.Font(w.codeFont()), s.FontSize(10), s.TextColor(s.Palette.TextMuted))
-									ui.Text("git " + strings.Join(entry.Args, " ")).Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(col), s.SingleLine(true), s.Grow(1))
+									ui.Text(entry.Time.Format("15:04:05")).Style(s.Font(w.codeFont()), s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted))
+									ui.Text("git " + strings.Join(entry.Args, " ")).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(col), s.SingleLine(true), s.Grow(1))
 									if entry.Err != "" {
-										ui.Text(entry.Err).Style(s.FontSize(10), s.TextColor(pal.delText), s.SingleLine(true))
+										ui.Text(entry.Err).Style(s.FontSize(fontMicro), s.TextColor(pal.delText), s.SingleLine(true))
 									}
 								})
 							}
@@ -1053,7 +1053,7 @@ func (w *window) gitStatusBar(pal *palette) {
 					col = pal.delText
 				}
 				ui.Row().Style(s.Width(s.Fill), s.Padding(3, 12), s.Gap(8), s.Align(s.Center)).Children(func() {
-					ui.Text("git " + strings.Join(last.Args, " ")).Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(col), s.SingleLine(true), s.Grow(1))
+					ui.Text("git " + strings.Join(last.Args, " ")).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(col), s.SingleLine(true), s.Grow(1))
 					ui.Button(func() string {
 						if w.gitLogOpen.Get() {
 							return w.t("git.hide_log")
@@ -1081,17 +1081,11 @@ func (w *window) gitDialogs() {
 				st := w.branchStatusSig.Get()
 				ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 					ui.Icon(iconBranch).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.Accent))
-					ui.Text(st.Branch).Style(s.FontSize(15), s.FontWeight(s.Bold), s.Grow(1), s.SingleLine(true))
+					ui.Text(st.Branch).Style(s.FontSize(fontHeading), s.FontWeight(s.Bold), s.Grow(1), s.SingleLine(true))
 					if st.Upstream != "" {
-						ui.Text(st.Upstream).Style(s.Font(w.codeFont()), s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+						ui.Text(st.Upstream).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted))
 					}
-					ui.ButtonBase().Label("Close").Tooltip("Close").
-						Style(s.Width(26), s.Height(26), s.Radius(13), s.Align(s.Center), s.Justify(s.Center),
-							s.Background(pal.pill), s.Hover(s.Background(pal.hover))).
-						OnClick(func() { w.branchPopOpen.Set(false) }).
-						Children(func() {
-							ui.Text("×").Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted))
-						})
+					roostDialogClose(pal, func() { w.branchPopOpen.Set(false) })
 				})
 
 				ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
@@ -1146,7 +1140,7 @@ func (w *window) gitDialogs() {
 				})
 			})
 
-			ui.Text(w.t("git.recent_branches")).Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
+			ui.Text(w.t("git.recent_branches")).Style(s.FontSize(fontSmall), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
 			ui.ScrollView().Style(s.Width(s.Fill), s.Height(180)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
 					ui.Dynamic(func() {
@@ -1155,7 +1149,7 @@ func (w *window) gitDialogs() {
 								continue
 							}
 							br := b
-							ui.ButtonBase().Label(br.Name).Style(s.Width(s.Fill), s.Padding(6, 8), s.Radius(6),
+							ui.ButtonBase().Label(br.Name).Style(s.Width(s.Fill), s.Padding(6, 8), s.Radius(radiusSm),
 								s.Hover(s.Background(pal.hover))).OnClick(func() {
 								w.branchPopOpen.Set(false)
 								if !br.Current {
@@ -1163,9 +1157,9 @@ func (w *window) gitDialogs() {
 								}
 							}).Children(func() {
 								ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-									ui.Text(br.Name).Style(s.FontSize(12), s.Grow(1), s.SingleLine(true))
+									ui.Text(br.Name).Style(s.FontSize(fontBody), s.Grow(1), s.SingleLine(true))
 									if br.Current {
-										ui.Text(w.t("git.current_badge")).Style(s.FontSize(10), s.TextColor(s.Palette.Accent))
+										ui.Text(w.t("git.current_badge")).Style(s.FontSize(fontMicro), s.TextColor(s.Palette.Accent))
 									}
 								})
 							})
@@ -1283,7 +1277,7 @@ func (w *window) gitDialogs() {
 			ui.Segmented(w.resetMode, w.t("git.reset_soft"), w.t("git.reset_mixed"), w.t("git.reset_hard"))
 			ui.Show(func() bool { return w.resetMode.Get() == 2 }, func() {
 				ui.Text(w.t("git.reset_hard_warn")).
-					Style(s.FontSize(11), s.TextColor(paletteFor(ui.Current().Theme()).delText))
+					Style(s.FontSize(fontSmall), s.TextColor(paletteFor(ui.Current().Theme()).delText))
 			}, nil)
 			ui.Row().Style(s.Gap(8)).Children(func() {
 				ui.Box().Style(s.Grow(1))

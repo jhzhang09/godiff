@@ -70,18 +70,18 @@ func installAgentSkill() {
 	go func() {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			mygo.Dialog.Error("Could not install agent skill", err.Error())
+			mygo.Dialog.Error(tr(cfg.Get(), "dialog.install_skill_failed"), err.Error())
 			return
 		}
 		paths, err := installAgentSkillIn(home)
 		if err != nil {
-			mygo.Dialog.Error("Could not install agent skill", err.Error())
+			mygo.Dialog.Error(tr(cfg.Get(), "dialog.install_skill_failed"), err.Error())
 			return
 		}
 		mygo.Dialog.Message(mygo.MessageOptions{
 			Type:    mygo.MessageInfo,
-			Message: "Godiff agent skill installed",
-			Detail:  "Installed to:\n" + strings.Join(paths, "\n"),
+			Message: tr(cfg.Get(), "dialog.skill_installed"),
+			Detail:  trf(cfg.Get(), "dialog.skill_installed_to", strings.Join(paths, "\n")),
 		})
 	}()
 }

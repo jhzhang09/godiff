@@ -14,6 +14,9 @@ import (
 
 func TestMain(m *testing.M) {
 	dir, _ := os.MkdirTemp("", "godiff-config")
+	// 所有测试记录写入临时目录，避免读取或修改真实分析历史。
+	_ = os.Setenv("XDG_CONFIG_HOME", dir)
+	_ = os.Unsetenv("GODIFF_CONFIG_DIR")
 	cfg.path = filepath.Join(dir, "godiff.jsonc")
 	cfg.settings = defaultSettings()
 	code := m.Run()
