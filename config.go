@@ -124,6 +124,58 @@ func (h *HostTokens) UnmarshalJSON(data []byte) error {
 
 // Settings are the user's preferences, in ~/.godiff/godiff.jsonc as
 // codiff keeps its own in ~/.codiff/codiff.jsonc.
+// KeymapSpec stores shortcut overrides as a canonical JSON object
+// (shortcut id to binding like "Mod+k"), so Settings remains
+// comparable for signals, as HostTokens does for tokens.
+type KeymapSpec string
+
+// Map returns the overrides as a map, nil when there are none.
+func (k KeymapSpec) Map() map[string]string {
+	if k == "" {
+		return nil
+	}
+	var m map[string]string
+	if json.Unmarshal([]byte(k), &m) != nil || len(m) == 0 {
+		return nil
+	}
+	return m
+}
+
+func (k KeymapSpec) MarshalJSON() ([]byte, error) {
+	if k == "" {
+		return []byte("null"), nil
+	}
+	return []byte(k), nil
+}
+
+func (k *KeymapSpec) UnmarshalJSON(data []byte) error {
+	var m map[string]string
+	if err := json.Unmarshal(data, &m); err != nil {
+		return err
+	}
+	*k = canonicalKeymapJSON(m)
+	return nil
+}
+
+func canonicalKeymapJSON(m map[string]string) KeymapSpec {
+	out := make(map[string]string, len(m))
+	for id, binding := range m {
+		if id = strings.TrimSpace(id); id != "" {
+			if binding = strings.TrimSpace(binding); binding != "" {
+				out[id] = binding
+			}
+		}
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	data, err := json.Marshal(out)
+	if err != nil {
+		return ""
+	}
+	return KeymapSpec(data)
+}
+
 type Settings struct {
 	CodeFontFamily      string `json:"codeFontFamily"`
 	CodeFontSize        int    `json:"codeFontSize"`
@@ -143,16 +195,28 @@ type Settings struct {
 	// providers, as the AI Review card chooses it; empty for its own
 	// default, which for OpenCode is the one its own interface starts
 	// with.
-	AIAgent              string  `json:"aiAgent"`
-	AIModel              string  `json:"aiModel"`
-	WalkthroughPrompt    string  `json:"walkthroughPrompt"`
-	ReviewCommentsPrefix string  `json:"reviewCommentsPrefix"`
-	SidebarPosition      string  `json:"sidebarPosition"` // left or right
-	ShowWhitespace       bool    `json:"showWhitespace"`
-	ExpandUnchanged      bool    `json:"expandUnchanged"`
-	SplitStagedUnstaged  bool    `json:"splitStagedUnstaged"`
-	MarkdownPreview      bool    `json:"markdownPreview"`
-	MarkdownOpenAsDiff   bool    `json:"markdownOpenAsDiff"`
+	AIAgent string `json:"aiAgent"`
+	// AIModel is the model for the automatically chosen agent (and the
+	// legacy fallback for every agent without its own choice).
+	AIModel string `json:"aiModel"`
+	// Per-agent model choices; empty falls back to AIModel. Scalars,
+	// not a map, so Settings stays comparable for signals.
+	ClaudeModel          string        `json:"claudeModel,omitempty"`
+	CodexModel           string        `json:"codexModel,omitempty"`
+	OpenCodeModel        string        `json:"openCodeModel,omitempty"`
+	PiModel              string        `json:"piModel,omitempty"`
+	AgyModel             string        `json:"agyModel,omitempty"`
+	CodexReasoning       string        `json:"codexReasoningEffort,omitempty"`
+	ClaudeReasoning      string        `json:"claudeReasoningEffort,omitempty"`
+	AgyReasoning         string        `json:"agyReasoningEffort,omitempty"`
+	WalkthroughPrompt    string        `json:"walkthroughPrompt"`
+	ReviewCommentsPrefix string        `json:"reviewCommentsPrefix"`
+	SidebarPosition      string        `json:"sidebarPosition"` // left or right
+	ShowWhitespace       bool          `json:"showWhitespace"`
+	ExpandUnchanged      bool          `json:"expandUnchanged"`
+	SplitStagedUnstaged  bool          `json:"splitStagedUnstaged"`
+	MarkdownPreview      bool          `json:"markdownPreview"`
+	MarkdownOpenAsDiff   bool          `json:"markdownOpenAsDiff"`
 	DiffSplitPercent     float32       `json:"diffSplitPercent"`
 	Theme                string        `json:"theme"` // system, light or dark
 	CodeTheme            CodeThemeSpec `json:"codeTheme,omitempty"`
@@ -161,7 +225,10 @@ type Settings struct {
 	IgnoreWhitespace     bool          `json:"ignoreWhitespace,omitempty"`
 	SkipNoiseFiles       bool          `json:"skipNoiseFiles,omitempty"`
 	HideEditHint         bool          `json:"hideEditHint,omitempty"`
-	PullRebase           bool          `json:"pullRebase,omitempty"`
+	// Keymap overrides shortcut bindings by shortcut id, e.g.
+	// {"command-bar": "Mod+Shift+p"}. Applied at launch.
+	Keymap     KeymapSpec `json:"keymap,omitempty"`
+	PullRebase bool       `json:"pullRebase,omitempty"`
 }
 
 func defaultSettings() Settings {
@@ -208,6 +275,15 @@ func (s *Settings) normalize() {
 	s.GitlabToken = strings.TrimSpace(s.GitlabToken)
 	s.GitlabTokens = makeHostTokens(s.GitlabTokens.Map())
 	s.AIModel = strings.TrimSpace(s.AIModel)
+	s.Keymap = canonicalKeymapJSON(s.Keymap.Map())
+	s.ClaudeModel = strings.TrimSpace(s.ClaudeModel)
+	s.CodexModel = strings.TrimSpace(s.CodexModel)
+	s.OpenCodeModel = strings.TrimSpace(s.OpenCodeModel)
+	s.PiModel = strings.TrimSpace(s.PiModel)
+	s.AgyModel = strings.TrimSpace(s.AgyModel)
+	s.CodexReasoning = strings.TrimSpace(s.CodexReasoning)
+	s.ClaudeReasoning = strings.TrimSpace(s.ClaudeReasoning)
+	s.AgyReasoning = strings.TrimSpace(s.AgyReasoning)
 	if s.DiffSplitPercent < 0 || s.DiffSplitPercent > 100 {
 		s.DiffSplitPercent = 0
 	}
@@ -218,6 +294,82 @@ func (s *Settings) normalize() {
 
 // GitlabTokenForHost returns the configured token for host, falling back to
 // the legacy GitlabToken only for gitlab.com.
+// ModelFor is the model chosen for the named agent: its own choice
+// when it has one, else the shared AIModel (the automatically chosen
+// agent's model, and the legacy fallback).
+func (s Settings) ModelFor(agent string) string {
+	var own string
+	switch agent {
+	case "claude":
+		own = s.ClaudeModel
+	case "codex":
+		own = s.CodexModel
+	case "opencode":
+		own = s.OpenCodeModel
+	case "pi":
+		own = s.PiModel
+	case "agy":
+		own = s.AgyModel
+	}
+	if own != "" {
+		return own
+	}
+	return s.AIModel
+}
+
+// SetModelFor records the model chosen for the named agent. The empty
+// agent name is the automatically chosen one, stored in AIModel.
+func (s *Settings) SetModelFor(agent, id string) {
+	id = strings.TrimSpace(id)
+	switch agent {
+	case "claude":
+		s.ClaudeModel = id
+	case "codex":
+		s.CodexModel = id
+	case "opencode":
+		s.OpenCodeModel = id
+	case "pi":
+		s.PiModel = id
+	case "agy":
+		s.AgyModel = id
+	default:
+		s.AIModel = id
+	}
+}
+
+// ReasoningFor is the reasoning effort chosen for the named agent, ""
+// for the agent's own default. Only codex, claude and agy pass one.
+func (s Settings) ReasoningFor(agent string) string {
+	switch agent {
+	case "codex":
+		return s.CodexReasoning
+	case "claude":
+		return s.ClaudeReasoning
+	case "agy":
+		return s.AgyReasoning
+	}
+	return ""
+}
+
+// SetReasoningFor records the reasoning effort chosen for the named
+// agent; "" clears it back to the agent default.
+func (s *Settings) SetReasoningFor(agent, effort string) {
+	effort = strings.TrimSpace(effort)
+	switch agent {
+	case "codex":
+		s.CodexReasoning = effort
+	case "claude":
+		s.ClaudeReasoning = effort
+	case "agy":
+		s.AgyReasoning = effort
+	}
+}
+
+// KeymapMap returns the configured shortcut overrides, nil when none.
+func (s Settings) KeymapMap() map[string]string {
+	return s.Keymap.Map()
+}
+
 func (s Settings) GitlabTokenForHost(host string) string {
 	h := gitlab.NormalizeHost(host)
 	if t := strings.TrimSpace(s.GitlabTokens.Map()[h]); t != "" {

@@ -26,6 +26,7 @@ Use ` + "`godiff`" + ` to review code changes, plans, and pull/merge requests na
 - ` + "`godiff --pr <number>`" + ` / ` + "`godiff pr <number>`" + ` — review a GitHub Pull Request
 - ` + "`godiff --mr <number>`" + ` / ` + "`godiff mr <number>`" + ` — review a GitLab Merge Request
 - ` + "`godiff --share [output.html]`" + ` — export a standalone, self-contained HTML diff/walkthrough
+- ` + "`godiff --walkthrough-guide`" + ` — print the guide for authoring a walkthrough yourself, with this session's context: write the JSON it describes to a temporary file, then ` + "`godiff --walkthrough-file <path>`" + ` (add ` + "`--walkthrough-session <id>`" + ` with your session id when known)
 `
 
 type skillTarget struct {

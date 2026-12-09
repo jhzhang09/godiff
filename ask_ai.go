@@ -72,7 +72,7 @@ func (w *window) runAskAI(question string) {
 	}
 	custom, _ := agent.LoadRepoRules(dir)
 	snippet := formatFilePatch(f)
-	model := w.settingsSnapshot().AIModel
+	model := w.settingsSnapshot().ModelFor(a.Name)
 
 	// Include recent conversation turns for follow-up context.
 	promptQ := q

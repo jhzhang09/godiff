@@ -127,6 +127,11 @@ last, and **File → Open Recent** lists the ten opened lately.
 | <kbd>⌘⇧Enter</kbd> | Commit |
 | <kbd>⌘⇧M</kbd> | Copy comments as Markdown |
 
+Shortcuts can be remapped in the `keymap` object of the config file
+(shortcut id to binding, e.g. `"command-bar": "Mod+Shift+p"`); changes
+apply on restart. For shell completions: `godiff --completions zsh >
+"${fpath[1]}/_godiff"` (bash and fish are supported too).
+
 ## Configuration
 
 Settings live in `$GODIFF_CONFIG_DIR/godiff.jsonc`, `$XDG_CONFIG_HOME/godiff/godiff.jsonc`,

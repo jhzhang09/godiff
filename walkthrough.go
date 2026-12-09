@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -156,6 +158,7 @@ func (w *window) runSessionWalkthrough(rt *aiSessionRuntime) {
 			} else {
 				rt.session.Status[aiModeWalkthrough] = "succeeded"
 				rt.session.GeneratedAt = time.Now()
+				w.noteModelFallback(ag.Name, req.Model, wt.Model)
 				rt.session.Walkthrough = wt
 				rt.session.ActiveStep = 0
 				if rt.session.Reviewed == nil {
@@ -176,6 +179,37 @@ func (w *window) runSessionWalkthrough(rt *aiSessionRuntime) {
 			done()
 		}
 	}()
+}
+
+// applyAuthoredWalkthrough opens a walkthrough an agent authored by
+// hand (godiff --walkthrough-file): it becomes a saved session for the
+// current source, activated once the first load publishes its files so
+// the session fingerprints can be taken from them.
+func (w *window) applyAuthoredWalkthrough(path, agentSessionID string) {
+	data, err := os.ReadFile(path)
+	if err == nil {
+		var wt agent.Walkthrough
+		err = json.Unmarshal(data, &wt)
+		if err == nil && len(wt.Steps) == 0 {
+			err = errors.New("walkthrough has no steps")
+		}
+		if err == nil {
+			if wt.GeneratedAt.IsZero() {
+				wt.GeneratedAt = time.Now()
+			}
+			rt := w.createAISession(w.source)
+			rt.session.Walkthrough = &wt
+			rt.session.AgentSessionID = agentSessionID
+			rt.session.Status[aiModeWalkthrough] = "succeeded"
+			w.saveAISession(rt)
+			w.pendingAISessionID = rt.session.ID
+			w.pendingAIMode = aiModeWalkthrough
+			w.pendingAIRun = false
+			w.bumpAITick()
+			return
+		}
+	}
+	w.toastErr("ai.walkthrough_file_failed", err)
 }
 
 func (w *window) stopSessionWalkthrough(rt *aiSessionRuntime) {

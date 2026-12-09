@@ -107,6 +107,9 @@ func runWithSchema(
 		if req.Model != "" {
 			args = append(args, "--model", req.Model)
 		}
+		if req.Reasoning != "" {
+			args = append(args, "--effort", req.Reasoning)
+		}
 	case "codex":
 		schemaFile, err := os.CreateTemp("", "godiff-schema-*.json")
 		if err != nil {
@@ -126,6 +129,9 @@ func runWithSchema(
 			"--color", "never", "--output-schema", schemaFile.Name(), "-o", last.Name(), "-C", req.Dir}
 		if req.Model != "" {
 			args = append(args, "-m", req.Model)
+		}
+		if req.Reasoning != "" {
+			args = append(args, "-c", "model_reasoning_effort="+req.Reasoning)
 		}
 		args = append(args, "-")
 	case "opencode":
@@ -156,12 +162,22 @@ func runWithSchema(
 		if req.Model != "" {
 			args = append(args, "--model", req.Model)
 		}
+		if req.Reasoning != "" {
+			args = append(args, "--effort", req.Reasoning)
+		}
 	default:
 		return nil, "", "", fmt.Errorf("unknown agent %s", a.Name)
 	}
 
 	cmd := exec.CommandContext(ctx, bin, args...)
-	return executeAgentCommand(ctx, a, cmd, req.Dir, env, stdin, r, progress)
+	raw, final, model, err := executeAgentCommand(ctx, a, cmd, req.Dir, env, stdin, r, progress)
+	if err != nil && req.Model != "" && looksLikeModelError(err) {
+		progress("Selected model unavailable — retrying with the default model…")
+		r.model = ""
+		cmd2 := exec.CommandContext(ctx, bin, dropModelArgs(args)...)
+		return executeAgentCommand(ctx, a, cmd2, req.Dir, env, stdin, r, progress)
+	}
+	return raw, final, model, err
 }
 
 func runFixWithSchema(
@@ -197,6 +213,9 @@ func runFixWithSchema(
 		if req.Model != "" {
 			args = append(args, "--model", req.Model)
 		}
+		if req.Reasoning != "" {
+			args = append(args, "--effort", req.Reasoning)
+		}
 	case "codex":
 		schemaFile, err := os.CreateTemp("", "godiff-fix-schema-*.json")
 		if err != nil {
@@ -217,6 +236,9 @@ func runFixWithSchema(
 		if req.Model != "" {
 			args = append(args, "-m", req.Model)
 		}
+		if req.Reasoning != "" {
+			args = append(args, "-c", "model_reasoning_effort="+req.Reasoning)
+		}
 		args = append(args, "-")
 	case "opencode":
 		args = []string{"run", "--format", "json"}
@@ -236,12 +258,60 @@ func runFixWithSchema(
 		if req.Model != "" {
 			args = append(args, "--model", req.Model)
 		}
+		if req.Reasoning != "" {
+			args = append(args, "--effort", req.Reasoning)
+		}
 	default:
 		return nil, "", "", fmt.Errorf("unknown agent %s", a.Name)
 	}
 
 	cmd := exec.CommandContext(ctx, bin, args...)
-	return executeAgentCommand(ctx, a, cmd, req.Dir, env, stdin, r, progress)
+	raw, final, model, err := executeAgentCommand(ctx, a, cmd, req.Dir, env, stdin, r, progress)
+	if err != nil && req.Model != "" && looksLikeModelError(err) {
+		progress("Selected model unavailable — retrying with the default model…")
+		r.model = ""
+		cmd2 := exec.CommandContext(ctx, bin, dropModelArgs(args)...)
+		return executeAgentCommand(ctx, a, cmd2, req.Dir, env, stdin, r, progress)
+	}
+	return raw, final, model, err
+}
+
+// looksLikeModelError reports whether an agent failure reads as the
+// requested model being unavailable, so the run is worth one retry
+// with the agent's default model.
+func looksLikeModelError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	if !strings.Contains(msg, "model") {
+		return false
+	}
+	for _, kw := range []string{"not found", "unavailable", "unknown", "invalid", "does not exist", "no such", "404"} {
+		if strings.Contains(msg, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+// dropModelArgs removes the model (and reasoning effort) arguments from
+// an agent command line, for the retry with the agent's default model.
+func dropModelArgs(args []string) []string {
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if (a == "--model" || a == "-m" || a == "--effort") && i+1 < len(args) {
+			i++
+			continue
+		}
+		if a == "-c" && i+1 < len(args) && strings.HasPrefix(args[i+1], "model_reasoning_effort=") {
+			i++
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
 }
 
 func executeAgentCommand(

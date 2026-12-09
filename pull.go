@@ -159,6 +159,9 @@ func viewedKey(root string, src source) string {
 }
 
 type pullState struct {
+	// drafts holds the local review summary per action (comment,
+	// approve, request changes), kept until that action is submitted.
+	drafts         [3]string
 	repo           github.Repo
 	number         int
 	meta           *github.PullRequest
@@ -176,6 +179,7 @@ type pullState struct {
 }
 
 type mrState struct {
+	drafts      [3]string // local note drafts; only [0] is used
 	repo        gitlab.Repo
 	iid         int
 	meta        *gitlab.MergeRequest

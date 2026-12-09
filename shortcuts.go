@@ -127,10 +127,154 @@ func shortcutDefs() []shortcutDef {
 // shortcutSections are the shortcuts panel's sections, in order.
 var shortcutSections = []string{secNav, secDiff, secAI, secGit}
 
+// parseBinding parses a keymap binding like "Mod+Shift+p" or "F12":
+// every token but the last is a modifier (Mod/Cmd, Ctrl, Alt, Shift),
+// the last is the key. It reports false for anything else.
+func parseBinding(spec string) (ui.Modifiers, ui.Key, bool) {
+	parts := strings.Split(spec, "+")
+	if len(parts) == 0 {
+		return 0, 0, false
+	}
+	var mods ui.Modifiers
+	for _, p := range parts[:len(parts)-1] {
+		switch strings.ToLower(strings.TrimSpace(p)) {
+		case "mod", "cmd", "command", "meta", "super":
+			mods |= ui.Cmd
+		case "ctrl", "control":
+			mods |= ui.Ctrl
+		case "alt", "option", "opt":
+			mods |= ui.Alt
+		case "shift":
+			mods |= ui.Shift
+		default:
+			return 0, 0, false
+		}
+	}
+	key, ok := parseKeyName(parts[len(parts)-1])
+	return mods, key, ok
+}
+
+func parseKeyName(s string) (ui.Key, bool) {
+	t := strings.TrimSpace(s)
+	if len(t) == 1 {
+		c := t[0]
+		switch {
+		case c >= 'a' && c <= 'z':
+			return ui.KeyA + ui.Key(c-'a'), true
+		case c >= 'A' && c <= 'Z':
+			return ui.KeyA + ui.Key(c-'A'), true
+		case c >= '0' && c <= '9':
+			return ui.Key0 + ui.Key(c-'0'), true
+		}
+	}
+	switch t {
+	case ",":
+		return ui.KeyComma, true
+	case ".":
+		return ui.KeyPeriod, true
+	case "/":
+		return ui.KeySlash, true
+	case ";":
+		return ui.KeySemicolon, true
+	case "'":
+		return ui.KeyQuote, true
+	case "[":
+		return ui.KeyBracketLeft, true
+	case "]":
+		return ui.KeyBracketRight, true
+	case "\\":
+		return ui.KeyBackslash, true
+	case "-":
+		return ui.KeyMinus, true
+	case "=":
+		return ui.KeyEqual, true
+	case "`":
+		return ui.KeyBackquote, true
+	}
+	switch strings.ToLower(t) {
+	case "enter", "return":
+		return ui.KeyEnter, true
+	case "escape", "esc":
+		return ui.KeyEscape, true
+	case "space":
+		return ui.KeySpace, true
+	case "tab":
+		return ui.KeyTab, true
+	case "backspace":
+		return ui.KeyBackspace, true
+	case "delete", "del":
+		return ui.KeyDelete, true
+	case "insert":
+		return ui.KeyInsert, true
+	case "home":
+		return ui.KeyHome, true
+	case "end":
+		return ui.KeyEnd, true
+	case "pageup", "pgup":
+		return ui.KeyPageUp, true
+	case "pagedown", "pgdn":
+		return ui.KeyPageDown, true
+	case "up", "arrowup":
+		return ui.KeyUp, true
+	case "down", "arrowdown":
+		return ui.KeyDown, true
+	case "left", "arrowleft":
+		return ui.KeyLeft, true
+	case "right", "arrowright":
+		return ui.KeyRight, true
+	}
+	if lower := strings.ToLower(t); strings.HasPrefix(lower, "f") {
+		if n, err := strconv.Atoi(lower[1:]); err == nil && n >= 1 && n <= 12 {
+			return ui.KeyF1 + ui.Key(n-1), true
+		}
+	}
+	return 0, false
+}
+
+// resolveKeymap applies configured overrides to the default bindings:
+// an override that does not parse, names an unknown shortcut, or
+// collides with an earlier binding keeps the default. Earlier
+// shortcuts in registry order win collisions.
+func resolveKeymap(defs []shortcutDef, overrides map[string]string) []shortcutDef {
+	if len(overrides) == 0 {
+		return defs
+	}
+	type binding struct {
+		mods ui.Modifiers
+		key  ui.Key
+	}
+	used := map[binding]bool{}
+	out := make([]shortcutDef, len(defs))
+	copy(out, defs)
+	for i := range out {
+		d := &out[i]
+		if d.ID != "" {
+			if spec, ok := overrides[d.ID]; ok {
+				if mods, key, valid := parseBinding(spec); valid {
+					if b := (binding{mods, key}); !used[b] {
+						d.Mods, d.Key = mods, key
+						used[b] = true
+						continue
+					}
+				}
+			}
+		}
+		used[binding{d.Mods, d.Key}] = true
+	}
+	return out
+}
+
+// effectiveShortcutDefs is the registry with the configured keymap
+// applied. Bindings take effect at launch: windows register theirs
+// once, at creation.
+func effectiveShortcutDefs(s Settings) []shortcutDef {
+	return resolveKeymap(shortcutDefs(), s.KeymapMap())
+}
+
 // registerShortcuts binds every shortcut of the registry to the window.
 func (w *window) registerShortcuts() {
 	c := ui.Current()
-	for _, def := range shortcutDefs() {
+	for _, def := range effectiveShortcutDefs(w.settingsSnapshot()) {
 		d := def
 		ui.Shortcut(d.Mods, d.Key, func() {
 			if d.TextGuard && c.FocusTakesText() {
@@ -177,13 +321,14 @@ func shortcutByID(id string) (shortcutDef, bool) {
 }
 
 // shortcutOf returns the command bar shortcut of an item, and whether the
-// item has one.
+// item has one. It reflects the configured keymap.
 func shortcutOf(id string) (command.Shortcut, bool) {
-	d, ok := shortcutByID(id)
-	if !ok {
-		return command.Shortcut{}, false
+	for _, d := range effectiveShortcutDefs(cfg.Get()) {
+		if d.ID == id {
+			return command.Shortcut{Mods: d.Mods, Key: d.Key}, true
+		}
 	}
-	return command.Shortcut{Mods: d.Mods, Key: d.Key}, true
+	return command.Shortcut{}, false
 }
 
 // keyLabel is the key of a shortcut as the shortcuts panel shows it.
@@ -265,18 +410,26 @@ func acceleratorKey(k ui.Key) string {
 // menuAccelerator is the menu accelerator of a shortcut, "" when the
 // shortcut is not in a menu.
 func menuAccelerator(id string) string {
-	d, ok := shortcutByID(id)
-	if !ok || d.Menu == "" {
-		return ""
+	for _, d := range effectiveShortcutDefs(cfg.Get()) {
+		if d.ID != id || d.Menu == "" {
+			continue
+		}
+		var parts []string
+		if d.Mods&ui.Cmd != 0 {
+			parts = append(parts, "CmdOrCtrl")
+		}
+		if d.Mods&ui.Ctrl != 0 {
+			parts = append(parts, "Ctrl")
+		}
+		if d.Mods&ui.Alt != 0 {
+			parts = append(parts, "Alt")
+		}
+		if d.Mods&ui.Shift != 0 {
+			parts = append(parts, "Shift")
+		}
+		return strings.Join(append(parts, acceleratorKey(d.Key)), "+")
 	}
-	parts := []string{"CmdOrCtrl"}
-	if d.Mods&ui.Shift != 0 {
-		parts = append(parts, "Shift")
-	}
-	if d.Mods&ui.Alt != 0 {
-		parts = append(parts, "Alt")
-	}
-	return strings.Join(append(parts, acceleratorKey(d.Key)), "+")
+	return ""
 }
 
 // focusFileFilter shows the Changes tab and puts the caret in its filter.

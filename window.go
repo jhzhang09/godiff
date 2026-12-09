@@ -1280,6 +1280,15 @@ func (w *window) loadWith(p loadParams) {
 			w.pendingAISessionID = ""
 			w.pendingAIRun = false
 			if rt := w.aiSessions[id]; rt != nil && rt.session.Source() == src {
+				if rt.session.Walkthrough != nil && len(rt.session.Fingerprints) == 0 && len(states) > 0 {
+					rt.session.Fingerprints = map[string]string{}
+					for _, f := range states {
+						if !f.Directory {
+							rt.session.Fingerprints[f.Path] = f.Fingerprint
+						}
+					}
+					w.saveAISession(rt)
+				}
 				w.activeAISessionID.Set(id)
 				w.aiViewMode.Set(mode)
 				if autoRun && len(states) > 0 {

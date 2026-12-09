@@ -46,6 +46,7 @@ type AISession struct {
 	ReviewScrollY   float32            `json:"reviewScrollY,omitempty"`
 	ActiveStep      int                `json:"activeStep,omitempty"`
 	Reviewed        map[string]bool    `json:"reviewed,omitempty"`
+	AgentSessionID  string             `json:"agentSessionId,omitempty"`
 	ShowOverview    bool               `json:"showOverview,omitempty"`
 	SkippedCount    int                `json:"skippedCount,omitempty"`
 	RulesPath       string             `json:"rulesPath,omitempty"`

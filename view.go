@@ -838,6 +838,7 @@ func (w *window) shortcutsHelp() {
 				// drift from the keys the window binds. Two columns keep every
 				// section on screen at once; the scroll view is only a safety
 				// net for short windows.
+				defs := effectiveShortcutDefs(w.settingsSnapshot())
 				query := strings.ToLower(strings.TrimSpace(w.shortcutsQuery.Get()))
 				match := func(d shortcutDef) bool {
 					if query == "" {
@@ -847,7 +848,7 @@ func (w *window) shortcutsHelp() {
 					return strings.Contains(hay, query)
 				}
 				anyVisible := false
-				for _, d := range shortcutDefs() {
+				for _, d := range defs {
 					if match(d) {
 						anyVisible = true
 						break
@@ -863,7 +864,7 @@ func (w *window) shortcutsHelp() {
 							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4), s.PaddingRight(8)).Children(func() {
 								for _, sec := range col {
 									var visible []shortcutDef
-									for _, def := range shortcutDefs() {
+									for _, def := range defs {
 										if def.Section == sec && match(def) {
 											visible = append(visible, def)
 										}

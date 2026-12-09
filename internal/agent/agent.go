@@ -155,8 +155,11 @@ type Request struct {
 	// change: false when the change is of another revision.
 	Checkout bool
 	// Rev is the revision of the change's new side, for git show.
-	Rev          string
-	Model        string
+	Rev   string
+	Model string
+	// Reasoning is the effort level passed to agents that take one
+	// (codex, claude, agy); "" leaves the agent's own default.
+	Reasoning    string
 	CustomPrompt string
 }
 

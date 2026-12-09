@@ -22,6 +22,7 @@ type FixItem struct {
 type FixRequest struct {
 	Dir          string
 	Model        string
+	Reasoning    string
 	Scope        string
 	Summary      string
 	Items        []FixItem

@@ -414,7 +414,7 @@ func (w *window) pullHeaderCard() {
 									ui.Text(fmt.Sprintf("%s:%d (outdated)", th.Path, th.Line)).
 										Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted))
 									for _, cm := range th.Comments {
-										ui.Text(cm.Author.Login+": "+firstNoteLine(cm.Body)).Style(s.FontSize(fontBody))
+										ui.Text(cm.Author.Login + ": " + firstNoteLine(cm.Body)).Style(s.FontSize(fontBody))
 									}
 								})
 							}
@@ -906,12 +906,36 @@ func (w *window) postMRComment(cm *comment) {
 	}()
 }
 
+// switchDraft stores the summary being left and returns the summary
+// of the action being entered, so each action keeps its own draft.
+func switchDraft(drafts *[3]string, from, to int, body string) string {
+	if drafts == nil || from < 0 || from > 2 || to < 0 || to > 2 {
+		return body
+	}
+	drafts[from] = body
+	return drafts[to]
+}
+
+func (w *window) submitDrafts() *[3]string {
+	if w.source.kind == sourceMergeRequest && w.mr != nil {
+		return &w.mr.drafts
+	}
+	if w.pr != nil {
+		return &w.pr.drafts
+	}
+	return nil
+}
+
 func (w *window) openSubmit() {
 	if w.source.kind != sourcePull && w.source.kind != sourceMergeRequest {
 		return
 	}
 	w.submitEvent.Set(0)
-	w.submitBody.Set("")
+	if d := w.submitDrafts(); d != nil {
+		w.submitBody.Set(d[0])
+	} else {
+		w.submitBody.Set("")
+	}
 	w.submitErr.Set("")
 	w.submitOpen.Set(true)
 }
@@ -921,6 +945,22 @@ func (w *window) reviewDialog() {
 		pal := paletteFor(ui.Current().Theme())
 		panel.Style(roostDialogPanelStyle(pal, 480)...).Children(func() {
 			roostDialogHeader(pal, iconPull, w.t("pr.submit_review"), func() { w.submitOpen.Set(false) })
+			// Each action (comment / approve / request changes) keeps
+			// its own local draft summary until it is submitted.
+			lastEvent := w.submitEvent.Peek()
+			ui.Watch(w.submitEvent.Get, func(ev int, _ int) {
+				if d := w.submitDrafts(); d != nil {
+					w.submitBody.Set(switchDraft(d, lastEvent, ev, w.submitBody.Peek()))
+				}
+				lastEvent = ev
+			})
+			ui.Watch(w.submitBody.Get, func(body string, _ string) {
+				if d := w.submitDrafts(); d != nil {
+					if ev := w.submitEvent.Peek(); ev >= 0 && ev < 3 {
+						d[ev] = body
+					}
+				}
+			})
 			ui.Show(func() bool { return w.sourceSig.Get().kind == sourcePull }, func() {
 				ui.Segmented(w.submitEvent, w.t("pr.comment"), w.t("pr.approve"), w.t("pr.request_changes")).Style(s.Width(s.Fill))
 			}, nil)
@@ -935,7 +975,8 @@ func (w *window) reviewDialog() {
 					w.submitBusy.Set(true)
 					w.submitErr.Set("")
 					if w.source.kind == sourcePull && w.pr != nil {
-						ev := []string{"COMMENT", "APPROVE", "REQUEST_CHANGES"}[w.submitEvent.Peek()]
+						evIdx := w.submitEvent.Peek()
+						ev := []string{"COMMENT", "APPROVE", "REQUEST_CHANGES"}[evIdx]
 						var pend *github.PendingReview
 						if w.pr.reviews != nil {
 							pend = w.pr.reviews.Pending
@@ -955,6 +996,10 @@ func (w *window) reviewDialog() {
 									w.syncFileAnnotations(f.Path)
 								}
 								w.pullTick.Update(func(n int) int { return n + 1 })
+								if d := w.submitDrafts(); d != nil && evIdx >= 0 && evIdx < 3 {
+									d[evIdx] = ""
+								}
+								w.submitBody.Set("")
 								w.submitOpen.Set(false)
 								if c := ui.Current(); c != nil {
 									c.Toast("Review submitted")
@@ -970,6 +1015,10 @@ func (w *window) reviewDialog() {
 									w.submitErr.Set(err.Error())
 									return
 								}
+								if d := w.submitDrafts(); d != nil {
+									d[0] = ""
+								}
+								w.submitBody.Set("")
 								w.submitOpen.Set(false)
 								if c := ui.Current(); c != nil {
 									c.Toast("Comment posted")

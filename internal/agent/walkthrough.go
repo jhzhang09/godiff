@@ -82,6 +82,22 @@ const walkthroughSchema = `{
   }
 }`
 
+// WalkthroughGuide is the authoring guide `godiff --walkthrough-guide`
+// prints: everything an agent needs to write a walkthrough JSON file by
+// hand, with the full context of its own session, and open it in Godiff
+// with --walkthrough-file.
+func WalkthroughGuide() string {
+	return `<workflow>
+You are authoring a Godiff walkthrough inside your own agent session, so you have the conversation that led to the change as context. Use it: explain why the change was made, not only what it does.
+
+1. Inspect the change yourself, read-only: ` + "`git status`" + `, ` + "`git diff HEAD`" + ` (or ` + "`git show <ref>`" + ` for a committed change), and open files only when a hunk is ambiguous.
+2. Write one JSON object matching the schema below to a temporary file. The file must contain only that JSON object.
+3. Open it in Godiff: ` + "`godiff --walkthrough-file <path>`" + `, adding ` + "`--walkthrough-session <id>`" + ` with your own session id when you know it, so the walkthrough stays linked to this conversation.
+</workflow>
+
+` + walkthroughSystemPrompt(&Request{Checkout: true}, "", false) + "\n"
+}
+
 func walkthroughSystemPrompt(req *Request, patchPath string, fenced bool) string {
 	var files string
 	switch {

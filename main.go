@@ -41,16 +41,28 @@ Options:
   -w, --walkthrough  open in AI Walkthrough mode
   --share [out.html] export a standalone HTML diff/walkthrough and exit
   --cwd <dir>        the directory relative paths start from
+  --completions <shell>
+                     print bash, fish or zsh completions and exit
+  --walkthrough-guide
+                     print the walkthrough authoring guide and exit
+  --walkthrough-file <path>
+                     open an authored walkthrough JSON file
+  --walkthrough-session <id>
+                     agent session id for --walkthrough-file
   -h, --help         show this help
 `
 
 type request struct {
-	dir         string
-	src         source
-	walkthrough bool
-	agent       string
-	share       bool
-	shareOut    string
+	dir                string
+	src                source
+	walkthrough        bool
+	agent              string
+	share              bool
+	shareOut           string
+	completions        string
+	guide              bool
+	walkthroughFile    string
+	walkthroughSession string
 }
 
 var commitLike = regexp.MustCompile(`^([0-9a-fA-F]{4,64}|(HEAD|@)([~^][0-9]*)*|.*[~^].*|.*@\{.*\})$`)
@@ -73,6 +85,34 @@ func parseArgs(args []string, dir string) (request, error) {
 			req.agent = strings.TrimSpace(args[i])
 		case strings.HasPrefix(a, "--agent="):
 			req.agent = strings.TrimSpace(strings.TrimPrefix(a, "--agent="))
+		case a == "--completions":
+			if i+1 >= len(args) {
+				return req, fmt.Errorf("--completions needs a shell (bash, fish or zsh)")
+			}
+			i++
+			req.completions = strings.TrimSpace(args[i])
+		case strings.HasPrefix(a, "--completions="):
+			req.completions = strings.TrimSpace(strings.TrimPrefix(a, "--completions="))
+		case a == "--walkthrough-guide":
+			req.guide = true
+		case a == "--walkthrough-file":
+			if i+1 >= len(args) {
+				return req, fmt.Errorf("--walkthrough-file needs a file path")
+			}
+			i++
+			req.walkthroughFile = resolve(dir, args[i])
+			req.walkthrough = true
+		case strings.HasPrefix(a, "--walkthrough-file="):
+			req.walkthroughFile = resolve(dir, strings.TrimPrefix(a, "--walkthrough-file="))
+			req.walkthrough = true
+		case a == "--walkthrough-session":
+			if i+1 >= len(args) {
+				return req, fmt.Errorf("--walkthrough-session needs an id")
+			}
+			i++
+			req.walkthroughSession = strings.TrimSpace(args[i])
+		case strings.HasPrefix(a, "--walkthrough-session="):
+			req.walkthroughSession = strings.TrimSpace(strings.TrimPrefix(a, "--walkthrough-session="))
 		case a == "--share":
 			req.share = true
 			if i+1 < len(args) && strings.HasSuffix(strings.ToLower(args[i+1]), ".html") {
@@ -322,10 +362,10 @@ func closeWelcome() {
 }
 
 func openWindow(dir string, src source) error {
-	return openWindowWithOpts(dir, src, false, "")
+	return openWindowWithOpts(dir, src, false, "", "", "")
 }
 
-func openWindowWithOpts(dir string, src source, walkthrough bool, agentName string) error {
+func openWindowWithOpts(dir string, src source, walkthrough bool, agentName, walkthroughFile, walkthroughSession string) error {
 	var repo *git.Repo
 	if src.kind != sourcePlan {
 		var err error
@@ -343,6 +383,9 @@ func openWindowWithOpts(dir string, src source, walkthrough bool, agentName stri
 			w.aiViewMode.Set(aiModeWalkthrough)
 			w.autoWalkthrough = true
 		}
+		if walkthroughFile != "" {
+			w.applyAuthoredWalkthrough(walkthroughFile, walkthroughSession)
+		}
 		w.open()
 	})
 	return nil
@@ -354,7 +397,7 @@ func open(req request, fromUser bool) {
 			return
 		}
 	}
-	if err := openWindowWithOpts(req.dir, req.src, req.walkthrough, req.agent); err != nil {
+	if err := openWindowWithOpts(req.dir, req.src, req.walkthrough, req.agent, req.walkthroughFile, req.walkthroughSession); err != nil {
 		showWelcome(err)
 	}
 }
@@ -459,6 +502,19 @@ func main() {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "godiff:", err)
 		os.Exit(2)
+	}
+	if req.guide {
+		fmt.Print(agent.WalkthroughGuide())
+		return
+	}
+	if req.completions != "" {
+		script, err := completionsScript(req.completions)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "godiff:", err)
+			os.Exit(2)
+		}
+		fmt.Print(script)
+		return
 	}
 	if req.share {
 		if err := runShareCLI(req); err != nil {

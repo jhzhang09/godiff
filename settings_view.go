@@ -420,11 +420,7 @@ func (w *window) settingsAITab(pal *palette, st Settings) {
 			for i, o := range opts {
 				if o == lbl {
 					chosen := names[i]
-					cfg.Update(func(s *Settings) {
-						if s.AIAgent != chosen {
-							s.AIAgent, s.AIModel = chosen, ""
-						}
-					})
+					cfg.Update(func(s *Settings) { s.AIAgent = chosen })
 					return
 				}
 			}
@@ -432,7 +428,7 @@ func (w *window) settingsAITab(pal *palette, st Settings) {
 	})
 
 	// Model
-	modelSig := ui.NewSignal(st.AIModel)
+	modelSig := ui.NewSignal(st.ModelFor(st.AIAgent))
 	ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 		ui.Text(w.t("settings.ai_model")).Style(s.FontSize(fontBody), s.FontWeight(s.Medium))
 		ui.Row().Style(s.Gap(8), s.Width(s.Fill), s.Align(s.Center)).Children(func() {
@@ -440,10 +436,48 @@ func (w *window) settingsAITab(pal *palette, st Settings) {
 			ui.TextInput(modelSig).Placeholder("default").Style(s.Grow(1))
 			ui.Button(w.t("settings.apply")).OnClick(func() {
 				v := strings.TrimSpace(modelSig.Peek())
-				cfg.Update(func(s *Settings) { s.AIModel = v })
+				cfg.Update(func(s *Settings) { s.SetModelFor(st.AIAgent, v) })
 			})
 		})
 	})
+
+	// Reasoning effort, for the agents that take one.
+	if ag, ok := w.chosenAgent(); ok {
+		dir := ""
+		if w.repo != nil {
+			dir = w.repo.Root
+		}
+		levels := effortLevelsFor(ag, st.ModelFor(ag.Name), modelsOf(ag, dir).models)
+		if len(levels) > 0 {
+			labels := []string{effortLabel("")}
+			values := []string{""}
+			for _, l := range levels {
+				values = append(values, l)
+				labels = append(labels, effortLabel(l))
+			}
+			cur := st.ReasoningFor(ag.Name)
+			sel := labels[0]
+			for i, v := range values {
+				if v == cur {
+					sel = labels[i]
+				}
+			}
+			rSig := ui.NewSignal(sel)
+			agentName := ag.Name
+			w.settingRow(w.t("ai.reasoning"), func() {
+				ui.Select(rSig, labels).OnChange(func() {
+					lbl := rSig.Peek()
+					for i, o := range labels {
+						if o == lbl {
+							v := values[i]
+							cfg.Update(func(s *Settings) { s.SetReasoningFor(agentName, v) })
+							return
+						}
+					}
+				})
+			})
+		}
+	}
 
 	// Skip noise files
 	skipSig := ui.NewSignal(st.SkipNoiseFiles)

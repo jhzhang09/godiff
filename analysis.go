@@ -199,6 +199,7 @@ func (w *window) runSessionReview(rt *aiSessionRuntime) {
 				rt.session.Status[aiModeReview] = "succeeded"
 				rt.session.GeneratedAt = time.Now()
 				rt.session.Review = an
+				w.noteModelFallback(ag.Name, req.Model, an.Model)
 				w.saveAISession(rt)
 				if w.source == src {
 					w.rebuildAINotes()
@@ -245,7 +246,12 @@ func (w *window) agentRequest(files []*fileState) agent.Request {
 	req := agent.Request{
 		Dir:      w.repo.Root,
 		Checkout: w.source.kind == sourceWorkingTree || w.source.kind == sourceBranch,
-		Model:    w.settingsSnapshot().AIModel,
+	}
+	if ag, ok := w.chosenAgent(); ok {
+		req.Model = w.settingsSnapshot().ModelFor(ag.Name)
+		req.Reasoning = w.effectiveReasoning(ag)
+	} else {
+		req.Model = w.settingsSnapshot().AIModel
 	}
 	if rules, _ := agent.LoadRepoRules(w.repo.Root); rules != "" {
 		req.CustomPrompt = rules
@@ -1095,7 +1101,8 @@ func (w *window) runSessionFix(rt *aiSessionRuntime, items []agent.FixItem, targ
 	st := w.settingsSnapshot()
 	req := agent.FixRequest{
 		Dir:          w.repo.Root,
-		Model:        st.AIModel,
+		Model:        st.ModelFor(ag.Name),
+		Reasoning:    w.effectiveReasoning(ag),
 		Scope:        rt.session.ScopeLabel,
 		Items:        items,
 		Language:     activeLang(st),
@@ -1164,6 +1171,7 @@ func (w *window) runSessionFix(rt *aiSessionRuntime, items []agent.FixItem, targ
 				w.bumpAITick()
 				return
 			}
+			w.noteModelFallback(ag.Name, req.Model, res.Model)
 			rt.fixResult = res
 			if w.sourceSig.Peek().kind == sourceWorkingTree {
 				w.refresh()
@@ -1324,7 +1332,7 @@ func (w *window) agentMenuItems(m *ui.Menu, installed []agent.Agent, known bool)
 		autoLabel = w.t("settings.ai_agent.auto") + " (" + installed[0].Label + ")"
 	}
 	m.Item(autoLabel).Checked(w.settingsSnapshot().AIAgent == "").OnClick(func() {
-		cfg.Update(func(s *Settings) { s.AIAgent, s.AIModel = "", "" })
+		cfg.Update(func(s *Settings) { s.AIAgent = "" })
 	})
 	m.Separator()
 	for _, a := range agent.All {
@@ -1335,7 +1343,7 @@ func (w *window) agentMenuItems(m *ui.Menu, installed []agent.Agent, known bool)
 			item += " (not installed)"
 		}
 		m.Item(item).Checked(w.settingsSnapshot().AIAgent == ag.Name).Disabled(missing).OnClick(func() {
-			cfg.Update(func(s *Settings) { s.AIAgent, s.AIModel = ag.Name, "" })
+			cfg.Update(func(s *Settings) { s.AIAgent = ag.Name })
 		})
 	}
 }
@@ -1350,12 +1358,12 @@ func (w *window) modelMenu() {
 		dir = w.repo.Root
 	}
 	list := modelsOf(a, dir)
-	chosen := w.settingsSnapshot().AIModel
+	chosen := w.settingsSnapshot().ModelFor(a.Name)
 	label := "Default Model"
 	if chosen != "" {
 		label = modelName(chosen, list.models)
 	}
-	ui.MenuButton(label, func(m *ui.Menu) { w.modelMenuItems(m, list, chosen) }).Tooltip(func() string { return w.tf("ai.model_tooltip", cmp.Or(chosen, cmp.Or(list.def, a.Label))) })
+	ui.MenuButton(label, func(m *ui.Menu) { w.modelMenuItems(m, list, chosen, a.Name) }).Tooltip(func() string { return w.tf("ai.model_tooltip", cmp.Or(chosen, cmp.Or(list.def, a.Label))) })
 }
 
 func (w *window) analysisModelOptions(m *ui.Menu) {
@@ -1364,14 +1372,90 @@ func (w *window) analysisModelOptions(m *ui.Menu) {
 		w.agentMenuItems(sub, installed, known)
 	})
 	if a, ok := w.chosenAgent(); ok && w.repo != nil {
+		chosen := w.settingsSnapshot().ModelFor(a.Name)
+		list := modelsOf(a, w.repo.Root)
 		m.Submenu(w.tPeek("settings.ai_model"), func(sub *ui.Menu) {
-			w.modelMenuItems(sub, modelsOf(a, w.repo.Root), w.settingsSnapshot().AIModel)
+			w.modelMenuItems(sub, list, chosen, a.Name)
+		})
+		if levels := effortLevelsFor(a, chosen, list.models); len(levels) > 0 {
+			m.Submenu(w.tPeek("ai.reasoning"), func(sub *ui.Menu) {
+				w.reasoningMenuItems(sub, a, levels)
+			})
+		}
+	}
+}
+
+// effortLevelsFor lists the reasoning levels an agent accepts for a
+// model: the catalog's own levels for Codex, the documented sets for
+// Claude and Antigravity, none for OpenCode and Pi.
+func effortLevelsFor(a agent.Agent, model string, models []agent.Model) []string {
+	switch a.Name {
+	case "codex":
+		for _, md := range models {
+			if md.ID == model && md.Efforts != "" {
+				return strings.Split(md.Efforts, ",")
+			}
+		}
+		return []string{"low", "medium", "high", "xhigh", "max"}
+	case "claude":
+		return []string{"low", "medium", "high", "xhigh", "max"}
+	case "agy":
+		return []string{"none", "low", "medium", "high", "xhigh", "max"}
+	}
+	return nil
+}
+
+// effectiveReasoning is the configured reasoning effort for an agent,
+// dropped when the chosen Codex model does not accept it.
+func (w *window) effectiveReasoning(a agent.Agent) string {
+	eff := w.settingsSnapshot().ReasoningFor(a.Name)
+	if eff == "" {
+		return ""
+	}
+	if a.Name == "codex" && w.repo != nil {
+		model := w.settingsSnapshot().ModelFor(a.Name)
+		for _, md := range modelsOf(a, w.repo.Root).models {
+			if md.ID == model && md.Efforts != "" && !slices.Contains(strings.Split(md.Efforts, ","), eff) {
+				return ""
+			}
+		}
+	}
+	return eff
+}
+
+// noteModelFallback clears an agent's chosen model when a run fell
+// back to the default because the chosen one was unavailable, so the
+// next run does not pay the failed attempt again.
+func (w *window) noteModelFallback(agentName, requested, used string) {
+	if requested == "" || used == "" || used == requested {
+		return
+	}
+	cfg.Update(func(s *Settings) { s.SetModelFor(agentName, "") })
+}
+
+func effortLabel(level string) string {
+	if level == "" {
+		return "Default"
+	}
+	return strings.ToUpper(level[:1]) + level[1:]
+}
+
+func (w *window) reasoningMenuItems(m *ui.Menu, a agent.Agent, levels []string) {
+	cur := w.settingsSnapshot().ReasoningFor(a.Name)
+	m.Item(effortLabel("")).Checked(cur == "").OnClick(func() {
+		cfg.Update(func(s *Settings) { s.SetReasoningFor(a.Name, "") })
+	})
+	m.Separator()
+	for _, lvl := range levels {
+		level := lvl
+		m.Item(effortLabel(level)).Checked(cur == level).OnClick(func() {
+			cfg.Update(func(s *Settings) { s.SetReasoningFor(a.Name, level) })
 		})
 	}
 }
 
-func (w *window) modelMenuItems(m *ui.Menu, list agentModels, chosen string) {
-	setModel := func(id string) { cfg.Update(func(s *Settings) { s.AIModel = id }) }
+func (w *window) modelMenuItems(m *ui.Menu, list agentModels, chosen string, agentName string) {
+	setModel := func(id string) { cfg.Update(func(s *Settings) { s.SetModelFor(agentName, id) }) }
 	def := "Default"
 	if list.def != "" {
 		def += " (" + list.def + ")"

@@ -26,6 +26,10 @@ type Model struct {
 	// Provider groups the models of the agents of many providers,
 	// OpenCode's and Pi's; "" for the others.
 	Provider string
+	// Efforts are the reasoning levels this model accepts, from the
+	// agent's own catalog (Codex), comma-joined; "" when unknown.
+	// A string keeps Model comparable for slices.Equal.
+	Efforts string
 }
 
 // claudeModels are Claude Code's aliases of its latest models.
@@ -69,7 +73,11 @@ func Models(ctx context.Context, a Agent, dir string) (models []Model, def strin
 		}
 		return piModels(out), "", nil
 	case "agy":
-		return nil, "", nil
+		out, err := output(ctx, bin, dir, "models")
+		if err != nil {
+			return nil, "", err
+		}
+		return agyModels(out), "", nil
 	}
 	return nil, "", fmt.Errorf("unknown agent %s", a.Name)
 }
@@ -98,6 +106,9 @@ type codexModel struct {
 	DisplayName string `json:"display_name"`
 	Visibility  string `json:"visibility"`
 	Priority    int    `json:"priority"`
+	Levels      []struct {
+		Effort string `json:"effort"`
+	} `json:"supported_reasoning_levels"`
 }
 
 // codexModels reads Codex's catalog: the models it lists, in its order.
@@ -118,9 +129,38 @@ func codexModels(data []byte) ([]Model, error) {
 		if label == "" {
 			label = m.Slug
 		}
-		models = append(models, Model{ID: m.Slug, Label: label})
+		var efforts []string
+		for _, l := range m.Levels {
+			if l.Effort != "" {
+				efforts = append(efforts, l.Effort)
+			}
+		}
+		models = append(models, Model{ID: m.Slug, Label: label, Efforts: strings.Join(efforts, ",")})
 	}
 	return models, nil
+}
+
+// agyModels reads Antigravity's model list: id and label separated by a
+// tab, after a status line. A list with no tabs keeps each line as both.
+func agyModels(data []byte) []Model {
+	var models []Model
+	for line := range strings.Lines(string(data)) {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		id, label, tab := strings.Cut(line, "\t")
+		if !tab {
+			if strings.HasPrefix(line, "Fetching") {
+				continue
+			}
+			id, label = line, line
+		}
+		if id = strings.TrimSpace(id); id != "" {
+			models = append(models, Model{ID: id, Label: strings.TrimSpace(label)})
+		}
+	}
+	return models
 }
 
 // providerModels reads OpenCode's list of models, one provider/model a
