@@ -29,6 +29,117 @@ func TestFileTreeSelectAndDirectoryToggle(t *testing.T) {
 	}
 }
 
+// openCommitCardWindow opens the first commit in the Git workspace
+// and expands its changed-files card.
+func openCommitCardWindow(t *testing.T) (*window, *ui.Tester) {
+	t.Helper()
+	w, tt := newTestWindow(t, testRepo(t))
+	w.loadHistory()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && len(w.historySig.Get()) == 0 {
+		tt.Frame()
+		time.Sleep(10 * time.Millisecond)
+	}
+	commits := w.historySig.Peek()
+	if len(commits) == 0 {
+		t.Fatal("expected at least 1 commit")
+	}
+	w.switchToGit()
+	w.setSource(source{kind: sourceCommit, ref: commits[0].Hash})
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if !w.loadingSig.Peek() && len(w.filesSig.Peek()) > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	tt.Frame()
+	w.gitChangedFilesOpen.Set(true)
+	tt.Frame()
+	return w, tt
+}
+
+func TestChangedFilesCardTreeView(t *testing.T) {
+	w, tt := openCommitCardWindow(t)
+	if !tt.HasText("docs/") {
+		t.Fatalf("flat list should prefix files with their directory: %q", tt.Texts())
+	}
+
+	countText := func(s string) int {
+		n := 0
+		for _, tx := range tt.Texts() {
+			if tx == s {
+				n++
+			}
+		}
+		return n
+	}
+	if err := tt.Click(w.tPeek("diff.files_tree")); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	// long.txt appears in the card row (flat or tree) and in its file
+	// card header below; the exact "docs" directory row only exists in
+	// tree mode.
+	if !w.gitChangedFilesTree.Peek() || !tt.HasText("docs") || countText("long.txt") != 2 {
+		t.Fatalf("tree view should group long.txt under the docs directory: %q", tt.Texts())
+	}
+	if err := tt.Click("docs"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !w.closedDirs["d:docs"] {
+		t.Fatal("click did not close directory docs in the card tree")
+	}
+	if countText("long.txt") != 1 {
+		t.Fatalf("collapsed directory should hide its card row, leaving only the file card: %q", tt.Texts())
+	}
+
+	if err := tt.Click(w.tPeek("diff.files_flat")); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if w.gitChangedFilesTree.Peek() || !tt.HasText("docs/") || countText("long.txt") != 2 {
+		t.Fatalf("flat list should ignore directory collapse state: %q", tt.Texts())
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked reads: %v", u)
+	}
+}
+
+func TestChangedFilesCardCollapseToggle(t *testing.T) {
+	w, tt := openCommitCardWindow(t)
+	allCollapsed := func() bool {
+		for _, f := range w.files {
+			if !f.collapsed.Peek() {
+				return false
+			}
+		}
+		return len(w.files) > 0
+	}
+	if allCollapsed() {
+		t.Fatal("files should start expanded")
+	}
+	if err := tt.Click(w.tPeek("diff.collapse_all")); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !allCollapsed() {
+		t.Fatal("toggle should collapse every file")
+	}
+	// The same button flips its tooltip and action back to expand.
+	if err := tt.Click(w.tPeek("diff.expand_all")); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if allCollapsed() {
+		t.Fatal("toggle should expand every file again")
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked reads: %v", u)
+	}
+}
+
 func TestHistoryTabSelectsCommit(t *testing.T) {
 	w, tt := newTestWindow(t, testRepo(t))
 	w.tab.Set(1)

@@ -446,7 +446,7 @@ func (w *window) walkthroughEmptySurface(pal *palette, rt *aiSessionRuntime) {
 			ui.Row().Style(s.Gap(12), s.Align(s.Center)).Children(func() {
 				ui.Box().Style(s.Width(38), s.Height(38), s.Radius(radiusMd), s.Align(s.Center), s.Justify(s.Center),
 					s.Background(pal.violet.Alpha(0.12)), s.NoShrink(true)).Children(func() {
-					ui.Icon(iconSparkle).Style(s.Width(20), s.Height(20), s.TextColor(pal.violet))
+					ui.Icon(iconRoute).Style(s.Width(20), s.Height(20), s.TextColor(pal.violet))
 				})
 				ui.Column().Style(s.Gap(3), s.Grow(1)).Children(func() {
 					ui.Text(w.t("wt.empty_title")).Style(s.FontSize(fontTitle), s.FontWeight(s.Bold))
@@ -457,7 +457,7 @@ func (w *window) walkthroughEmptySurface(pal *palette, rt *aiSessionRuntime) {
 			if sameSource && fileCount > 0 {
 				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(8, 12), s.Radius(radiusMd), s.Background(pal.headerBg),
 					s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
-					ui.Text(plural(fileCount, "file")).Style(s.FontSize(fontBody), s.FontWeight(s.Semibold))
+					ui.Text(w.fileCountLabel(fileCount)).Style(s.FontSize(fontBody), s.FontWeight(s.Semibold))
 					ui.Textf("+%d", adds).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(pal.addText))
 					ui.Textf("−%d", dels).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(pal.delText))
 					ui.Box().Style(s.Grow(1))

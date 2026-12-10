@@ -784,6 +784,13 @@ func (w *window) changedFilesCard(pal *palette, files, visible []*fileState) {
 		totalDel += f.Deletions
 	}
 	open := w.gitChangedFilesOpen.Get()
+	treeMode := false
+	if w.gitChangedFilesTree != nil {
+		treeMode = w.gitChangedFilesTree.Get()
+	}
+	if w.treeTick != nil {
+		_ = w.treeTick.Get() // directory rows expand/collapse through the shared tree tick
+	}
 	label := w.tf("diff.changed_files", len(visible))
 	if len(visible) != len(files) {
 		label = w.tf("diff.changed_files_filtered", len(visible), len(files))
@@ -821,8 +828,60 @@ func (w *window) changedFilesCard(pal *palette, files, visible []*fileState) {
 						}
 					})
 				})
-			ui.Button(w.t("diff.collapse_all")).OnClick(func() { w.setAllCollapsed(true) })
-			ui.Button(w.t("diff.expand_all")).OnClick(func() { w.setAllCollapsed(false) })
+			// View toggle, styled like the sidebar grouping segmented
+			// control: flat list or directory tree over the same files.
+			ui.Row().Style(s.Padding(2), s.Radius(radiusSm), s.Background(pal.pill), s.Gap(2), s.NoShrink(true)).Children(func() {
+				viewBtn := func(ic *ui.SVG, tree bool, btnLabel string) {
+					active := treeMode == tree
+					btn := ui.ButtonBase().Label(btnLabel).Tooltip(btnLabel).
+						Style(s.Width(26), s.Height(22), s.Radius(radiusXs), s.Align(s.Center), s.Justify(s.Center)).
+						OnClick(func() {
+							if w.gitChangedFilesTree != nil {
+								w.gitChangedFilesTree.Set(tree)
+							}
+						})
+					if active {
+						btn.Style(s.Background(pal.headerBg), s.Shadow(shadowThumb(pal)))
+					} else {
+						btn.Style(s.Hover(s.Background(pal.hover)))
+					}
+					btn.Children(func() {
+						col := s.Palette.TextMuted
+						if active {
+							col = s.Palette.Text
+						}
+						ui.Icon(ic).Style(s.Width(13), s.Height(13), s.TextColor(col))
+					})
+				}
+				viewBtn(iconList, false, w.t("diff.files_flat"))
+				viewBtn(iconTree, true, w.t("diff.files_tree"))
+			})
+			// One toggle for both directions: it folds when anything is
+			// expanded and unfolds when everything is folded. Its own
+			// Dynamic subscribes to the files' collapsed signals so the
+			// icon follows manual per-file toggles too.
+			ui.Dynamic(func() {
+				allCollapsed := len(visible) > 0
+				for _, f := range visible {
+					if f.collapsed == nil || !f.collapsed.Get() {
+						allCollapsed = false
+						break
+					}
+				}
+				ic := iconFoldAll
+				tip := w.t("diff.collapse_all")
+				if allCollapsed {
+					ic = iconExpand
+					tip = w.t("diff.expand_all")
+				}
+				ui.ButtonBase().Label(tip).Tooltip(tip).Disabled(len(visible) == 0).
+					Style(s.Width(26), s.Height(24), s.Radius(radiusSm), s.Align(s.Center), s.Justify(s.Center),
+						s.Hover(s.Background(pal.hover))).
+					OnClick(func() { w.setAllCollapsed(!allCollapsed) }).
+					Children(func() {
+						ui.Icon(ic).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.TextMuted))
+					})
+			})
 		})
 		if open && len(visible) == 0 {
 			ui.Row().Style(s.Width(s.Fill), s.Padding(10, 12), s.Gap(8), s.Align(s.Center)).Children(func() {
@@ -832,42 +891,121 @@ func (w *window) changedFilesCard(pal *palette, files, visible []*fileState) {
 		} else if open {
 			ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(220)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(4, 8, 8), s.Gap(1)).Children(func() {
-					for _, f := range visible {
-						fileItem := f
-						dir, base := splitDirBase(fileItem.Path)
-						stCh, stCol := fileStatusLetter(fileItem.Status, pal)
-						ui.ButtonBase().Label(fileItem.Path).Style(
-							s.Width(s.Fill), s.Padding(4, 8), s.Radius(radiusSm),
-							s.Hover(s.Background(pal.hover)),
-						).OnClick(func() {
-							w.jumpToFileLine(fileItem.Path, 0)
-						}).Children(func() {
-							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-								ui.Text(stCh).Style(s.Font(w.codeFont()), s.FontSize(fontMicro), s.FontWeight(s.Bold),
-									s.Width(14), s.TextColor(stCol), s.NoShrink(true))
-								fileIcon(fileItem, 13)
-								if dir != "" {
-									ui.Text(dir).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted),
-										s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
-								}
-								ui.Text(base).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.FontWeight(s.Semibold),
-									s.SingleLine(true), s.NoShrink(true))
-								ui.Box().Style(s.Grow(1))
-								if fileItem.Additions > 0 {
-									ui.Textf("+%d", fileItem.Additions).Style(s.Font(w.codeFont()), s.FontSize(fontMicro), s.TextColor(pal.addText), s.NoShrink(true))
-								}
-								if fileItem.Deletions > 0 {
-									ui.Textf("−%d", fileItem.Deletions).Style(s.Font(w.codeFont()), s.FontSize(fontMicro), s.TextColor(pal.delText), s.NoShrink(true))
-								}
-								if w.isViewed(fileItem.File) {
-									ui.Icon(iconCheckCircle).Style(s.Width(12), s.Height(12), s.TextColor(pal.viewed), s.NoShrink(true))
-								}
-							})
-						})
+					if treeMode {
+						// Same rows as the sidebar file tree: compressed
+						// directory chains, group headers, filters applied.
+						for _, r := range w.buildTreeRows() {
+							w.changedFileTreeRow(pal, r)
+						}
+					} else {
+						for _, f := range visible {
+							w.changedFileListRow(pal, f)
+						}
 					}
 				})
 			})
 		}
+	})
+}
+
+// changedFileBadges renders the right-hand +/- counts and viewed mark
+// shared by both changed-files views.
+func (w *window) changedFileBadges(pal *palette, f *fileState) {
+	if f.Additions > 0 {
+		ui.Textf("+%d", f.Additions).Style(s.Font(w.codeFont()), s.FontSize(fontMicro), s.TextColor(pal.addText), s.NoShrink(true))
+	}
+	if f.Deletions > 0 {
+		ui.Textf("−%d", f.Deletions).Style(s.Font(w.codeFont()), s.FontSize(fontMicro), s.TextColor(pal.delText), s.NoShrink(true))
+	}
+	if w.isViewed(f.File) {
+		ui.Icon(iconCheckCircle).Style(s.Width(12), s.Height(12), s.TextColor(pal.viewed), s.NoShrink(true))
+	}
+}
+
+// changedFileListRow is one flat-list entry: status, muted dir prefix,
+// bold file name, then the stats.
+func (w *window) changedFileListRow(pal *palette, fileItem *fileState) {
+	dir, base := splitDirBase(fileItem.Path)
+	stCh, stCol := fileStatusLetter(fileItem.Status, pal)
+	ui.ButtonBase().Label(fileItem.Path).Style(
+		s.Width(s.Fill), s.Padding(4, 8), s.Radius(radiusSm),
+		s.Hover(s.Background(pal.hover)),
+	).OnClick(func() {
+		w.jumpToFileLine(fileItem.Path, 0)
+	}).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+			ui.Text(stCh).Style(s.Font(w.codeFont()), s.FontSize(fontMicro), s.FontWeight(s.Bold),
+				s.Width(14), s.TextColor(stCol), s.NoShrink(true))
+			fileIcon(fileItem, 13)
+			if dir != "" {
+				ui.Text(dir).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted),
+					s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+			}
+			ui.Text(base).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.FontWeight(s.Semibold),
+				s.SingleLine(true), s.NoShrink(true))
+			ui.Box().Style(s.Grow(1))
+			w.changedFileBadges(pal, fileItem)
+		})
+	})
+}
+
+// changedFileTreeRow renders one sidebar-tree row inside the card:
+// directories toggle like the sidebar tree, files jump to their card.
+func (w *window) changedFileTreeRow(pal *palette, r treeRow) {
+	indent := float32(8 + r.depth*14)
+	if r.dir {
+		ui.ButtonBase().Label(r.name).Style(
+			s.Width(s.Fill), s.Padding(4, 8, 4, indent), s.Radius(radiusSm),
+			s.Hover(s.Background(pal.hover)),
+		).OnClick(func() {
+			if w.closedDirs == nil {
+				w.closedDirs = map[string]bool{}
+			}
+			w.closedDirs[r.key] = !w.closedDirs[r.key]
+			if w.treeTick != nil {
+				w.treeTick.Update(func(n int) int { return n + 1 })
+			}
+		}).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+				chev := iconChevronDown
+				folder := iconFolderOpen
+				if w.closedDirs[r.key] {
+					chev = iconChevronRight
+					folder = iconFolder
+				}
+				ui.Icon(chev).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+				ui.Icon(folder).Style(s.Width(13), s.Height(13), s.TextColor(pal.muted), s.NoShrink(true))
+				ui.Text(r.name).Style(s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text),
+					s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.Shrink(1))
+				if r.dirCount > 0 {
+					ui.Textf("%d", r.dirCount).Style(s.FontSize(fontMicro), s.Padding(1, 5), s.Radius(radiusSm),
+						s.Background(pal.pill), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+				}
+			})
+		})
+		return
+	}
+	if r.file < 0 || r.file >= len(w.files) {
+		return
+	}
+	fileItem := w.files[r.file]
+	_, base := splitDirBase(fileItem.Path)
+	stCh, stCol := fileStatusLetter(fileItem.Status, pal)
+	ui.ButtonBase().Label(fileItem.Path).Style(
+		s.Width(s.Fill), s.Padding(4, 8, 4, indent), s.Radius(radiusSm),
+		s.Hover(s.Background(pal.hover)),
+	).OnClick(func() {
+		w.jumpToFileLine(fileItem.Path, 0)
+	}).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+			ui.Box().Style(s.Width(12), s.NoShrink(true)) // chevron slot, aligns with directory rows
+			fileIcon(fileItem, 13)
+			ui.Text(base).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.FontWeight(s.Semibold),
+				s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.Shrink(1))
+			ui.Text(stCh).Style(s.Font(w.codeFont()), s.FontSize(fontMicro), s.FontWeight(s.Bold),
+				s.Width(14), s.TextColor(stCol), s.NoShrink(true))
+			w.changedFileBadges(pal, fileItem)
+		})
 	})
 }
 

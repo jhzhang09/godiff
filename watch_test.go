@@ -139,3 +139,83 @@ func TestApplySavedFingerprint(t *testing.T) {
 		t.Errorf("pending = %v, sig = %q; want none and sig2", pending, w.getSig())
 	}
 }
+
+func TestWatchCheckCommitSourceSeesExternalCheckout(t *testing.T) {
+	dir := testRepo(t)
+	repo := mustOpenRepo(t, dir)
+	head := repo.HeadHash()
+	w := newWindow(repo, source{kind: sourceCommit, ref: head})
+	w.load()
+	if w.commit == nil || w.commit.Hash != head {
+		t.Fatalf("commit = %+v, want HEAD %s", w.commit, head)
+	}
+	filesBefore := w.files
+
+	waitCurrent := func(name string) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			for _, b := range w.gitBranchesSig.Peek() {
+				if b.Name == name && b.Current {
+					return
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("branches never marked %s current: %+v", name, w.gitBranchesSig.Peek())
+	}
+	w.refreshGitWorkflow()
+	waitCurrent("main")
+
+	// An external checkout to a branch at a new commit moves HEAD.
+	gitIn(t, dir, "checkout", "-q", "-b", "feature/worker")
+	gitIn(t, dir, "add", "-A")
+	gitIn(t, dir, "commit", "-q", "-m", "Feature work")
+	w.watchCheck()
+	if got := w.branchSig.Peek(); got != "feature/worker" {
+		t.Fatalf("branch = %q, want feature/worker after external checkout", got)
+	}
+	if w.getHeadHash() == head || w.getHeadHash() == "" {
+		t.Fatalf("headHash = %q, want the new HEAD", w.getHeadHash())
+	}
+	if w.source.kind != sourceCommit || w.commit == nil || w.commit.Hash != head {
+		t.Fatalf("reviewed commit changed to %+v, want immutable %s", w.commit, head)
+	}
+	if len(w.files) != len(filesBefore) {
+		t.Fatalf("files changed length %d -> %d; snapshot must not reload", len(filesBefore), len(w.files))
+	}
+	for i := range filesBefore {
+		if w.files[i] != filesBefore[i] {
+			t.Fatalf("file %d reloaded; snapshot must not reload", i)
+		}
+	}
+	waitCurrent("feature/worker")
+
+	deadline := time.Now().Add(3 * time.Second)
+	found := false
+	for time.Now().Before(deadline) && !found {
+		for _, c := range w.historySig.Peek() {
+			if c.Subject == "Feature work" {
+				found = true
+			}
+		}
+		if !found {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	if !found {
+		t.Error("history never picked up the externally checked-out commit")
+	}
+
+	// A branch pointing at the same commit changes only the name.
+	gitIn(t, dir, "branch", "samepoint", "main")
+	gitIn(t, dir, "checkout", "-q", "samepoint")
+	w.watchCheck()
+	if got := w.branchSig.Peek(); got != "samepoint" {
+		t.Fatalf("branch = %q, want samepoint after same-commit checkout", got)
+	}
+	if w.getHeadHash() != head {
+		t.Fatalf("headHash = %q, want unchanged %s", w.getHeadHash(), head)
+	}
+	waitCurrent("samepoint")
+}

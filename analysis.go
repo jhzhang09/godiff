@@ -444,7 +444,86 @@ func (w *window) jumpToReviewFinding(rt *aiSessionRuntime, findings []reviewFind
 	w.revealFileLocation(file, item.side, item.line)
 }
 
+// aiReviewEmptySurface is the review counterpart of
+// walkthroughEmptySurface: both empty AI panes share one centered
+// layout and card geometry so switching modes never moves the card.
+func (w *window) aiReviewEmptySurface(pal *palette, rt *aiSessionRuntime) {
+	files := w.filesSig.Peek()
+	src := rt.session.Source()
+	sameSource := w.sourceSig.Peek() == src
+	var fileCount, adds, dels int
+	if sameSource {
+		for _, f := range files {
+			if !f.Directory {
+				fileCount++
+				adds += f.Additions
+				dels += f.Deletions
+			}
+		}
+	}
+	ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Background(pal.appBg), s.Padding(24)).Children(func() {
+		ui.Column().Style(s.MaxWidth(580), s.Width(s.Fill), s.Padding(32, 36), s.Radius(radiusLg), s.Gap(18),
+			s.Background(pal.codeBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder),
+			s.Shadow(shadowRaised(pal))).Children(func() {
+			ui.Row().Style(s.Gap(12), s.Align(s.Center)).Children(func() {
+				ui.Box().Style(s.Width(38), s.Height(38), s.Radius(radiusMd), s.Align(s.Center), s.Justify(s.Center),
+					s.Background(s.Palette.Accent.Alpha(0.12)), s.NoShrink(true)).Children(func() {
+					ui.Icon(iconReview).Style(s.Width(20), s.Height(20), s.TextColor(s.Palette.Accent))
+				})
+				ui.Column().Style(s.Gap(3), s.Grow(1)).Children(func() {
+					ui.Text(w.t("ai.review_title")).Style(s.FontSize(fontTitle), s.FontWeight(s.Bold))
+					ui.Text(w.t("ai.review_empty_desc")).Style(s.FontSize(fontBody), s.TextColor(s.Palette.TextMuted))
+				})
+			})
+
+			if sameSource && fileCount > 0 {
+				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(8, 12), s.Radius(radiusMd), s.Background(pal.headerBg),
+					s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
+					ui.Text(w.fileCountLabel(fileCount)).Style(s.FontSize(fontBody), s.FontWeight(s.Semibold))
+					ui.Textf("+%d", adds).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(pal.addText))
+					ui.Textf("−%d", dels).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(pal.delText))
+					ui.Box().Style(s.Grow(1))
+					if w.settingsSnapshot().SkipNoiseFiles {
+						ui.Text(w.t("wt.smart_noise")).Style(s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted))
+					}
+				})
+			} else if sameSource && fileCount == 0 {
+				ui.Row().Style(s.Padding(10, 12), s.Radius(radiusMd), s.Gap(10), s.Align(s.Center), s.Background(pal.headerBg),
+					s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
+					ui.Text(w.t("wt.no_uncommitted_hint")).Style(s.FontSize(fontBody), s.TextColor(s.Palette.TextMuted), s.Grow(1))
+					ui.Button(w.t("wt.scope_commits")).OnClick(w.openCommitPicker)
+				})
+			}
+
+			if rt.reviewJob.err != "" {
+				ui.Box().Style(s.Padding(10, 14), s.Radius(radiusMd), s.Background(pal.delBg),
+					s.BorderWidth(1), s.BorderColor(pal.delBar.Alpha(0.35))).Children(func() {
+					ui.Text(rt.reviewJob.err).Style(s.FontSize(fontBody), s.TextColor(pal.delText))
+				})
+			}
+
+			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+				w.agentMenu()
+				w.modelMenu()
+				ui.Box().Style(s.Grow(1))
+				ui.PrimaryButton(func() string {
+					if rt.reviewJob.err != "" {
+						return w.t("ai.retry")
+					}
+					return w.t("toolbar.review_ai")
+				}()).Disabled(!sameSource || fileCount == 0 || !w.analysisReady()).OnClick(func() {
+					w.runSessionReview(rt)
+				})
+			})
+		})
+	})
+}
+
 func (w *window) renderAIReviewView(pal *palette, rt *aiSessionRuntime) {
+	if rt.session.Review == nil && !rt.reviewJob.running {
+		w.aiReviewEmptySurface(pal, rt)
+		return
+	}
 	files := w.filesSig.Peek()
 	src := rt.session.Source()
 	sameSource := w.sourceSig.Peek() == src
@@ -459,75 +538,6 @@ func (w *window) renderAIReviewView(pal *palette, rt *aiSessionRuntime) {
 		}
 		sv.Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 			ui.Column().Style(s.MaxWidth(1040), s.Width(s.Fill), s.Margin(0, s.AutoMargin), s.Padding(18, 24, 36), s.Gap(14)).Children(func() {
-				// Empty / Ready to start card
-				if rt.session.Review == nil && !rt.reviewJob.running {
-					var fileCount, adds, dels int
-					if sameSource {
-						for _, f := range files {
-							if !f.Directory {
-								fileCount++
-								adds += f.Additions
-								dels += f.Deletions
-							}
-						}
-					}
-					ui.Column().Style(s.MaxWidth(580), s.Width(s.Fill), s.Margin(24, s.AutoMargin), s.Padding(28, 32), s.Radius(radiusLg), s.Gap(16),
-						s.Background(pal.codeBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder),
-						s.Shadow(shadowRaised(pal))).Children(func() {
-						ui.Row().Style(s.Gap(12), s.Align(s.Center)).Children(func() {
-							ui.Box().Style(s.Width(38), s.Height(38), s.Radius(radiusMd), s.Align(s.Center), s.Justify(s.Center),
-								s.Background(s.Palette.Accent.Alpha(0.12)), s.NoShrink(true)).Children(func() {
-								ui.Icon(iconSparkle).Style(s.Width(20), s.Height(20), s.TextColor(s.Palette.Accent))
-							})
-							ui.Column().Style(s.Gap(3), s.Grow(1)).Children(func() {
-								ui.Text(w.t("ai.review_title")).Style(s.FontSize(fontTitle), s.FontWeight(s.Bold))
-								ui.Text(w.t("ai.review_empty_desc")).Style(s.FontSize(fontBody), s.TextColor(s.Palette.TextMuted))
-							})
-						})
-
-						if sameSource && fileCount > 0 {
-							ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(8, 12), s.Radius(radiusMd), s.Background(pal.headerBg),
-								s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
-								ui.Text(w.fileCountLabel(fileCount)).Style(s.FontSize(fontBody), s.FontWeight(s.Semibold))
-								ui.Textf("+%d", adds).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(pal.addText))
-								ui.Textf("−%d", dels).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(pal.delText))
-								ui.Box().Style(s.Grow(1))
-								if w.settingsSnapshot().SkipNoiseFiles {
-									ui.Text(w.t("wt.smart_noise")).Style(s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted))
-								}
-							})
-						} else if sameSource && fileCount == 0 {
-							ui.Row().Style(s.Padding(10, 12), s.Radius(radiusMd), s.Gap(10), s.Align(s.Center), s.Background(pal.headerBg),
-								s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
-								ui.Text(w.t("wt.no_uncommitted_hint")).Style(s.FontSize(fontBody), s.TextColor(s.Palette.TextMuted), s.Grow(1))
-								ui.Button(w.t("wt.scope_commits")).OnClick(w.openCommitPicker)
-							})
-						}
-
-						if rt.reviewJob.err != "" {
-							ui.Box().Style(s.Padding(10, 14), s.Radius(radiusMd), s.Background(pal.delBg),
-								s.BorderWidth(1), s.BorderColor(pal.delBar.Alpha(0.35))).Children(func() {
-								ui.Text(rt.reviewJob.err).Style(s.FontSize(fontBody), s.TextColor(pal.delText))
-							})
-						}
-
-						ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
-							w.agentMenu()
-							w.modelMenu()
-							ui.Box().Style(s.Grow(1))
-							ui.PrimaryButton(func() string {
-								if rt.reviewJob.err != "" {
-									return w.t("ai.retry")
-								}
-								return w.t("toolbar.review_ai")
-							}()).Disabled(!sameSource || fileCount == 0 || !w.analysisReady()).OnClick(func() {
-								w.runSessionReview(rt)
-							})
-						})
-					})
-					return
-				}
-
 				// Running progress banner
 				if rt.reviewJob.running {
 					ui.Column().Style(s.Padding(14, 16), s.Radius(radiusMd), s.Gap(8),
@@ -674,7 +684,7 @@ func (w *window) renderAIReviewView(pal *palette, rt *aiSessionRuntime) {
 				ui.Column().Style(s.Padding(16, 18), s.Radius(radiusLg), s.Gap(10),
 					s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
 					ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
-						ui.Icon(iconSparkle).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.Accent))
+						ui.Icon(iconReview).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.Accent))
 						ui.Column().Style(s.Grow(1), s.MinWidth(180), s.Gap(2)).Children(func() {
 							ui.Text(w.t("ai.review_title")).Style(s.FontSize(fontSubhead), s.FontWeight(s.Bold))
 							if an.Agent != "" || critCount > 0 || optCount > 0 {

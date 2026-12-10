@@ -220,6 +220,7 @@ type window struct {
 	gitClosedRefDirs        map[string]bool
 	gitRefDirsTick          *ui.Signal[int]
 	gitChangedFilesOpen     *ui.Signal[bool]
+	gitChangedFilesTree     *ui.Signal[bool] // changed-files card: false flat list, true directory tree
 	commitsSig              *ui.Signal[[]git.Commit]
 	gitSelectionOrigin      source
 	selectedRecords         map[source][2]string
@@ -496,6 +497,7 @@ func newWindow(repo *git.Repo, src source) *window {
 		gitClosedRefDirs:        map[string]bool{},
 		gitRefDirsTick:          ui.NewSignal(0),
 		gitChangedFilesOpen:     ui.NewSignal(false), // collapsed by default: the sidebar already lists the files
+		gitChangedFilesTree:     ui.NewSignal(false), // flat list by default, matching the historical card
 		commitsSig:              ui.NewSignalFunc([]git.Commit(nil), nil),
 		gitAnalysisPane:         ui.NewSignal(0),
 		gitCheckedCommits:       map[string]bool{},
@@ -2030,39 +2032,65 @@ func (w *window) startWatch() {
 }
 
 // watchCheck runs one watcher pass on the watcher goroutine: HEAD
-// moves reload (unless the user has unsaved edits), other external
-// changes only raise the banner. A fingerprint error is not a
-// change: the pass is skipped and the baseline is left alone.
+// moves reload live sources (unless the user has unsaved edits) and
+// refresh branch/history metadata for every source, so a checkout
+// made outside the app is visible even while reviewing an immutable
+// commit; other external changes to a live source only raise the
+// banner. A fingerprint error is not a change: the pass is skipped
+// and the baseline is left alone.
 func (w *window) watchCheck() {
-	kind := w.sourceSig.Peek().kind
-	if kind != sourceWorkingTree && kind != sourceBranch {
+	if w.repo == nil {
 		return
 	}
+	kind := w.sourceSig.Peek().kind
+	live := kind == sourceWorkingTree || kind == sourceBranch
 	// Before the first load publishes, both markers are empty; there
 	// is no baseline to compare against yet.
 	if w.getSig() == "" && w.getHeadHash() == "" {
 		return
 	}
-	fp, ferr := w.repo.StatusFingerprint()
 	head := w.repo.HeadHash()
-	if head != "" && head != w.getHeadHash() {
-		w.setHeadHash(head)
+	branch := w.repo.Branch()
+	headMoved := head != "" && head != w.getHeadHash()
+	branchMoved := branch != "" && w.branchSig != nil && branch != w.branchSig.Peek()
+	if headMoved || branchMoved {
+		if head != "" {
+			w.setHeadHash(head)
+		}
 		go w.loadHistory()
-		b := w.repo.Branch()
+		var fp git.Fingerprint
+		var ferr error
+		if live {
+			fp, ferr = w.repo.StatusFingerprint()
+		}
 		w.postUI(func() {
-			w.branch = b
-			w.branchSig.Set(b)
+			if branch != "" {
+				w.branch = branch
+				w.branchSig.Set(branch)
+			}
 			w.bumpAITick()
+			if !live {
+				// Reviewed commits/ranges are immutable snapshots:
+				// only the branch and history metadata move.
+				w.refreshGitWorkflow()
+				return
+			}
 			if !w.hasDirtyFiles() {
 				w.reloadChanges()
 			} else if ferr == nil {
 				w.noteExternalChange(fp)
+				w.refreshGitWorkflow()
 			} else {
 				w.dirtyWorktreeSig.Set(true)
+				w.refreshGitWorkflow()
 			}
 		})
 		return
 	}
+	if !live {
+		return
+	}
+	fp, ferr := w.repo.StatusFingerprint()
 	if ferr == nil && fp.Signature != "" && fp.Signature != w.getSig() {
 		w.noteExternalChange(fp)
 	}

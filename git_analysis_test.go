@@ -783,3 +783,59 @@ func TestClosePersistsOwnScrollAndCancellation(t *testing.T) {
 		t.Fatal("任务未取消或取消状态未保存")
 	}
 }
+
+// The review and walkthrough empty cards share one centered layout:
+// switching modes must not move the card.
+func TestAIEmptyCardsShareLayout(t *testing.T) {
+	w, tt := newTestWindow(t, testRepo(t))
+	w.tab.Set(1)
+	tt.Frame()
+	if err := tt.Click("First commit"); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(3 * time.Second); w.loading && time.Now().Before(end); {
+		tt.Frame()
+		time.Sleep(time.Millisecond)
+	}
+	tt.Frame()
+	titleY := func(name string) float32 {
+		t.Helper()
+		var best float32
+		found := false
+		for _, info := range tt.AccessAll() {
+			if info.Name == name && info.Bounds.H > 0 {
+				if y := info.Bounds.Y + info.Bounds.H/2; !found || y > best {
+					best, found = y, true
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("no bounds for %q: %q", name, tt.Texts())
+		}
+		return best
+	}
+
+	if err := tt.Click(w.tPeek("ai.mode_review")); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if w.gitAnalysisPane.Peek() != 1 {
+		t.Fatalf("pane = %d, want review", w.gitAnalysisPane.Peek())
+	}
+	reviewY := titleY(w.tPeek("ai.review_title"))
+
+	if err := tt.Click(w.tPeek("ai.mode_walkthrough")); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if w.gitAnalysisPane.Peek() != 2 {
+		t.Fatalf("pane = %d, want walkthrough", w.gitAnalysisPane.Peek())
+	}
+	walkY := titleY(w.tPeek("wt.empty_title"))
+	if diff := reviewY - walkY; diff > 24 || diff < -24 {
+		t.Fatalf("empty card titles misaligned: review=%v walkthrough=%v", reviewY, walkY)
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked reads: %v", u)
+	}
+}
