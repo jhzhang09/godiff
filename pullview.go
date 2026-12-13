@@ -113,7 +113,8 @@ func (w *window) pullsTab(pal *palette) {
 				}
 			}
 			sel := w.pullSelSig
-			ui.List(items, func(p github.Summary) int { return p.Number }, func(p github.Summary, lr ui.ListRow) {
+			ui.Box().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+				ui.List(items, func(p github.Summary) int { return p.Number }, func(p github.Summary, lr ui.ListRow) {
 				barCol := pal.addBar
 				if p.Draft {
 					barCol = pal.muted
@@ -158,7 +159,9 @@ func (w *window) pullsTab(pal *palette) {
 						})
 					})
 				})
-			}).Select(sel).Label(func() string { return w.t("pr.list_label") }).Style(s.Grow(1), s.Padding(0, 10, 0, 6))
+			}).Select(sel).Label(func() string { return w.t("pr.list_label") }).Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 10, 0, 6)).TrackScroll(w.pullsListScroll)
+				w.backToTopButton(pal, w.pullsListScroll, true)
+			})
 			return
 		}
 
@@ -171,7 +174,8 @@ func (w *window) pullsTab(pal *palette) {
 				}
 			}
 			sel := w.mrSelSig
-			ui.List(items, func(m gitlab.Summary) int { return m.IID }, func(m gitlab.Summary, lr ui.ListRow) {
+			ui.Box().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+				ui.List(items, func(m gitlab.Summary) int { return m.IID }, func(m gitlab.Summary, lr ui.ListRow) {
 				ui.Row().Style(s.Padding(7, 10, 7, 8), s.Gap(8), s.Radius(radiusMd), s.Align(s.Stretch),
 					s.Background(func() s.Color {
 						if lr.Selected() {
@@ -195,7 +199,9 @@ func (w *window) pullsTab(pal *palette) {
 						})
 					})
 				})
-			}).Select(sel).Label(func() string { return w.t("mr.list_label") }).Style(s.Grow(1), s.Padding(0, 10, 0, 6))
+			}).Select(sel).Label(func() string { return w.t("mr.list_label") }).Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 10, 0, 6)).TrackScroll(w.pullsListScroll)
+				w.backToTopButton(pal, w.pullsListScroll, true)
+			})
 		}
 	})
 }

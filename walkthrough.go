@@ -264,7 +264,13 @@ func (w *window) renderAIWalkthroughView(pal *palette, rt *aiSessionRuntime) {
 		w.walkthroughStepperBar(pal, rt)
 
 		// Zone 2: Scrollable Editorial Narrative + Above-the-Fold Diff Cards
-		ui.ScrollView().Key(wt.Steps[rt.session.ActiveStep].ID).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+		stepID := wt.Steps[rt.session.ActiveStep].ID
+		if w.walkthroughScroll == nil || w.walkthroughScrollStep != stepID {
+			w.walkthroughScrollStep = stepID
+			w.walkthroughScroll = ui.NewScrollState()
+		}
+		ui.Box().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+			ui.ScrollView().Key(stepID).TrackScroll(w.walkthroughScroll).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 			ui.Column().Style(s.MaxWidth(1040), s.Width(s.Fill), s.Margin(0, s.AutoMargin), s.Padding(20, 28, 36), s.Gap(16)).Children(func() {
 				if rt.tourJob.err != "" {
 					ui.Box().Style(s.Padding(10, 14), s.Radius(radiusMd), s.Background(pal.delBg),
@@ -378,6 +384,8 @@ func (w *window) renderAIWalkthroughView(pal *palette, rt *aiSessionRuntime) {
 					}
 				}
 			})
+			})
+			w.backToTopButton(pal, w.walkthroughScroll, false)
 		})
 
 		// Zone 3: Pinned Bottom Next-Step Bar

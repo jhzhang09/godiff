@@ -272,8 +272,19 @@ type window struct {
 	copiedAtSig     *ui.Signal[time.Time]
 	autoWalkthrough bool
 	expandedMD      *ui.Signal[*fileState]
-	reviewScroll    *ui.ScrollState
-	aiReviewScroll  *ui.ScrollState
+	reviewScroll          *ui.ScrollState
+	aiReviewScroll        *ui.ScrollState
+	walkthroughScroll     *ui.ScrollState
+	walkthroughScrollStep string
+	aiStudioScroll        *ui.ScrollState
+	planScroll            *ui.ScrollState
+	commitScroll          *ui.ScrollState
+	filesTreeScroll       *ui.ScrollState
+	gitRefsScroll         *ui.ScrollState
+	gitHistoryScroll      *ui.ScrollState
+	gitReflogScroll       *ui.ScrollState
+	pullsListScroll       *ui.ScrollState
+	settingsScroll        *ui.ScrollState
 	pendingReveal   *ui.Signal[*diffLocation]
 	compactGitRefs  *ui.Signal[bool]
 	tourReturnID    string
@@ -536,8 +547,18 @@ func newWindow(repo *git.Repo, src source) *window {
 		matchIdx:       ui.NewSignal(0),
 		copiedAtSig:    ui.NewSignal(time.Time{}),
 		expandedMD:     ui.NewSignal[*fileState](nil),
-		reviewScroll:   ui.NewScrollState(),
-		aiReviewScroll: ui.NewScrollState(),
+		reviewScroll:      ui.NewScrollState(),
+		aiReviewScroll:    ui.NewScrollState(),
+		walkthroughScroll: ui.NewScrollState(),
+		aiStudioScroll:    ui.NewScrollState(),
+		planScroll:        ui.NewScrollState(),
+		commitScroll:      ui.NewScrollState(),
+		filesTreeScroll:   ui.NewScrollState(),
+		gitRefsScroll:     ui.NewScrollState(),
+		gitHistoryScroll:  ui.NewScrollState(),
+		gitReflogScroll:   ui.NewScrollState(),
+		pullsListScroll:   ui.NewScrollState(),
+		settingsScroll:    ui.NewScrollState(),
 		pendingReveal:  ui.NewSignal[*diffLocation](nil),
 		compactGitRefs: ui.NewSignal(false),
 		themeTick:      ui.NewSignal(0),

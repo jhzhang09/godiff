@@ -70,7 +70,8 @@ func (w *window) planSurface() {
 	t := c.Theme()
 	pal := paletteFor(t)
 
-	ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.Background(pal.appBg)).Children(func() {
+	ui.Box().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Background(pal.appBg)).Children(func() {
+		ui.ScrollView().TrackScroll(w.planScroll).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.Column().Style(s.MaxWidth(900), s.Width(s.Fill), s.Margin(0, s.AutoMargin), s.Padding(20, 24, 40), s.Gap(14)).Children(func() {
 			// Plan header card
 			ui.Row().Style(s.Padding(12, 16), s.Radius(radiusMd), s.Gap(10), s.Align(s.Center),
@@ -155,6 +156,8 @@ func (w *window) planSurface() {
 				})
 			})
 		})
+		})
+		w.backToTopButton(pal, w.planScroll, false)
 	})
 }
 

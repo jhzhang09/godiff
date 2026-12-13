@@ -78,7 +78,8 @@ func (w *window) commitView() {
 			ui.Button(w.t("commit.cancel")).OnClick(func() { w.commitOpen.Set(false) })
 		})
 
-		ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
+		ui.Box().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+			ui.ScrollView().TrackScroll(w.commitScroll).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 			ui.Column().Style(s.MaxWidth(760), s.Width(s.Fill), s.Margin(0, s.AutoMargin), s.Padding(24, 24, 32)).Children(func() {
 				ui.Column().Style(
 					s.Width(s.Fill),
@@ -218,6 +219,8 @@ func (w *window) commitView() {
 					})
 				})
 			})
+			})
+			w.backToTopButton(pal, w.commitScroll, false)
 		})
 	})
 }

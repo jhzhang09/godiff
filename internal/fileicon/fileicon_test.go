@@ -42,3 +42,28 @@ func TestIcons(t *testing.T) {
 		t.Errorf("go icon %+v", i)
 	}
 }
+
+func TestAllMappingsResolve(t *testing.T) {
+	check := func(path string) {
+		t.Helper()
+		ic := For(path)
+		if ic == nil || ic.SVG == nil || ic.Light.A == 0 || ic.Dark.A == 0 {
+			t.Fatalf("For(%q) = %+v, want non-nil icon with SVG and colors", path, ic)
+		}
+	}
+	for name := range byName {
+		check(name)
+	}
+	for ext := range byExtension {
+		check("file." + ext)
+	}
+	for ext := range overrides {
+		check("file." + ext)
+	}
+	for _, p := range []string{"libs/app.jar", "deploy/app.war", "bundle.zip", "backup.tar.gz", "data.7z"} {
+		ic := For(p)
+		if ic == nil || ic.Token != "zip" || ic.SVG == nil || ic.Light.A == 0 || ic.Dark.A == 0 {
+			t.Fatalf("For(%q) = %+v, want zip icon with SVG and colors", p, ic)
+		}
+	}
+}

@@ -75,7 +75,8 @@ func (w *window) aiStudioMain(pal *palette) {
 					})
 				})
 			})
-			ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+			ui.Box().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+				ui.ScrollView().TrackScroll(w.aiStudioScroll).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 				ui.Column().Style(s.Padding(0, 20, 24), s.Gap(12), s.Width(s.Fill)).Children(func() {
 					if len(order) == 0 {
 						key := "ai.history_empty"
@@ -115,6 +116,8 @@ func (w *window) aiStudioMain(pal *palette) {
 						})
 					}
 				})
+				})
+				w.backToTopButton(pal, w.aiStudioScroll, false)
 			})
 		})
 	})

@@ -532,11 +532,12 @@ func (w *window) renderAIReviewView(pal *palette, rt *aiSessionRuntime) {
 	targets := w.recordFiles(rt)
 
 	ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
-		sv := ui.ScrollView()
-		if w.aiReviewScroll != nil {
-			sv.TrackScroll(w.aiReviewScroll)
-		}
-		sv.Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+		ui.Box().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+			sv := ui.ScrollView()
+			if w.aiReviewScroll != nil {
+				sv.TrackScroll(w.aiReviewScroll)
+			}
+			sv.Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 			ui.Column().Style(s.MaxWidth(1040), s.Width(s.Fill), s.Margin(0, s.AutoMargin), s.Padding(18, 24, 36), s.Gap(14)).Children(func() {
 				// Running progress banner
 				if rt.reviewJob.running {
@@ -846,6 +847,8 @@ func (w *window) renderAIReviewView(pal *palette, rt *aiSessionRuntime) {
 				})
 
 			})
+		})
+		w.backToTopButton(pal, w.aiReviewScroll, false)
 		})
 	})
 }

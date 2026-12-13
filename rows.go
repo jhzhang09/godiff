@@ -33,6 +33,9 @@ func fileIcon(f *fileState, size float32) ui.Element {
 	if f.kind == nil {
 		f.kind = fileicon.For(f.Path)
 	}
+	if f.kind == nil || f.kind.SVG == nil {
+		return ui.Icon(iconFile).Style(s.Width(size), s.Height(size), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+	}
 	return ui.Icon(f.kind.SVG).Style(
 		s.Width(size), s.Height(size),
 		s.NoShrink(true),

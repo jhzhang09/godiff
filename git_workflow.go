@@ -345,7 +345,8 @@ func (w *window) gitRefsTree(pal *palette) {
 	})
 
 	// Unified IDEA Refs Tree (Scope Pins + Local + Remote + Tags + Stashes)
-	ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+	ui.Box().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+		ui.ScrollView().TrackScroll(w.gitRefsScroll).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Padding(0, 14, 16, 8), s.Gap(3)).Children(func() {
 			ui.Dynamic(func() {
 				_ = w.gitRefDirsTick.Get()
@@ -832,6 +833,8 @@ func (w *window) gitRefsTree(pal *palette) {
 				}
 			})
 		})
+		})
+		w.backToTopButton(pal, w.gitRefsScroll, true)
 	})
 }
 
@@ -947,7 +950,8 @@ func (w *window) gitReflogList(pal *palette) {
 		})
 	})
 
-	ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+	ui.Box().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+		ui.ScrollView().TrackScroll(w.gitReflogScroll).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Padding(0, 14, 16, 8), s.Gap(4)).Children(func() {
 			ui.Dynamic(func() {
 				entries := w.gitReflogSig.Get()
@@ -976,6 +980,8 @@ func (w *window) gitReflogList(pal *palette) {
 				}
 			})
 		})
+		})
+		w.backToTopButton(pal, w.gitReflogScroll, true)
 	})
 }
 

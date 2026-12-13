@@ -574,6 +574,7 @@ func (w *window) mainArea() {
 					return
 				}
 				w.gitAnalysisBar(pal)
+				w.worktreeChangedBanner(pal)
 				if w.gitAnalysisPane.Get() > 0 {
 					w.diffSurface()
 					return
@@ -597,6 +598,35 @@ func (w *window) mainArea() {
 
 		w.gitStatusBar(pal)
 	})
+}
+
+func (w *window) worktreeChangedBanner(pal *palette) {
+	ui.Show(func() bool {
+		return w.dirtyWorktreeSig.Get() && !w.bannerDismissedSig.Get()
+	}, func() {
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Padding(8, 16),
+			s.Gap(10),
+			s.Align(s.Center),
+			s.NoShrink(true),
+			s.Background(pal.headerBg),
+			s.BorderWidth(0, 0, 1, 0),
+			s.BorderColor(pal.ref.Alpha(0.35)),
+		).Children(func() {
+			ui.Box().Style(s.Width(6), s.Height(6), s.Radius(radiusPill), s.Background(pal.ref), s.NoShrink(true))
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+				ui.Text(func() string { return w.t("diff.worktree_changed") }).
+					Style(s.FontSize(fontSubhead), s.FontWeight(s.Semibold), s.SingleLine(true))
+				ui.Show(func() bool { return len(w.changedFilesSig.Get()) > 0 }, func() {
+					ui.Text(func() string { return w.changedSummaryText() }).
+						Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MinWidth(0))
+				}, nil)
+			})
+			ui.PrimaryButton(func() string { return w.t("diff.reload") }).OnClick(w.reloadChanges)
+			ui.Button(func() string { return w.t("shortcuts.close") }).OnClick(w.dismissWorktreeNotice)
+		})
+	}, nil)
 }
 
 func (w *window) loadingSurface() {

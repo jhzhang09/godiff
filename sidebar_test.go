@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -155,4 +157,46 @@ func TestHistoryTabSelectsCommit(t *testing.T) {
 		t.Fatalf("click did not select commit: %+v", w.source)
 	}
 	_ = ui.Point{}
+}
+
+func TestArchiveFileIconRendersWithoutPanic(t *testing.T) {
+	dir := testRepo(t)
+	jarPath := filepath.Join(dir, "libs", "demo.jar")
+	if err := os.MkdirAll(filepath.Dir(jarPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Minimal binary payload so git classifies demo.jar as binary.
+	if err := os.WriteFile(jarPath, []byte("PK\x03\x04\x00\x00demo"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, dir, "add", "libs/demo.jar")
+	gitIn(t, dir, "commit", "-q", "-m", "Add archive")
+
+	w, tt := newTestWindow(t, dir)
+	w.loadHistory()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && len(w.historySig.Get()) == 0 {
+		tt.Frame()
+		time.Sleep(10 * time.Millisecond)
+	}
+	commits := w.historySig.Peek()
+	if len(commits) == 0 {
+		t.Fatal("expected at least 1 commit")
+	}
+	w.switchToGit()
+	w.setSource(source{kind: sourceCommit, ref: commits[0].Hash})
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if !w.loadingSig.Peek() && len(w.filesSig.Peek()) > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	tt.Frame()
+	if !tt.HasText("demo.jar") {
+		t.Fatalf("expected demo.jar in rendered UI, got: %q", tt.Texts())
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked reads: %v", u)
+	}
 }

@@ -143,3 +143,43 @@ func roostMoreMenu[T ui.StringValue](pal *palette, label T, build func(*ui.Menu)
 		ui.Icon(iconMore).Style(s.Width(15), s.Height(15), s.TextColor(s.Palette.TextMuted))
 	})
 }
+
+const backToTopThreshold float32 = 240
+
+// backToTopButton renders a floating pill button at the bottom-right of a
+// scrollable container once scrolled past backToTopThreshold.
+func (w *window) backToTopButton(pal *palette, st *ui.ScrollState, compact bool) {
+	if st == nil {
+		return
+	}
+	ui.Show(func() bool { return st.Y() > backToTopThreshold }, func() {
+		ui.Dynamic(func() {
+			label := w.t("scroll.back_to_top")
+			attrs := []s.Attr{
+				s.Position(s.Absolute),
+				s.ZIndex(20),
+				s.Radius(radiusPill),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Background(pal.surfaceElevated),
+				s.BorderWidth(1),
+				s.BorderColor(pal.cardBorder),
+				s.Shadow(shadowRaised(pal)),
+				s.Hover(s.Background(pal.hover)),
+			}
+			if compact {
+				attrs = append(attrs, s.Right(12), s.Bottom(12), s.Width(28), s.Height(28))
+			} else {
+				attrs = append(attrs, s.Right(18), s.Bottom(18), s.Height(30), s.Padding(0, 11), s.Gap(5))
+			}
+			ui.ButtonBase().Label(label).Tooltip(label).Style(attrs...).OnClick(func() {
+				st.ScrollTo(0, 0, ui.Smooth)
+			}).Children(func() {
+				ui.Icon(iconArrowUp).Style(s.Width(13), s.Height(13), s.TextColor(pal.inkPrimary), s.NoShrink(true))
+				if !compact {
+					ui.Text(label).Style(s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.TextColor(pal.inkPrimary), s.NoWrap(true))
+				}
+			})
+		})
+	}, nil)
+}

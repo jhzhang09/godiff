@@ -102,7 +102,8 @@ func (w *window) settingsDialog() {
 				})
 
 				// Right form area
-				ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Height(s.Fill)).Children(func() {
+				ui.Box().Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Height(s.Fill)).Children(func() {
+					ui.ScrollView().TrackScroll(w.settingsScroll).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 					ui.Column().Style(s.Width(s.Fill), s.Padding(18, 22, 24, 20), s.Gap(16)).Children(func() {
 						ui.Dynamic(func() {
 							st := w.settingsSig.Get()
@@ -120,6 +121,8 @@ func (w *window) settingsDialog() {
 							}
 						})
 					})
+					})
+					w.backToTopButton(pal, w.settingsScroll, false)
 				})
 			})
 

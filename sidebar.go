@@ -320,7 +320,8 @@ func (w *window) fileTree(pal *palette) {
 			}, nil)
 		})
 	}, func() {
-		ui.List(rows, func(r treeRow) string { return r.key }, func(r treeRow, lr ui.ListRow) {
+		ui.Box().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+			ui.List(rows, func(r treeRow) string { return r.key }, func(r treeRow, lr ui.ListRow) {
 			indent := float32(8 + r.depth*14)
 			baseBar := s.Transparent
 			if !r.dir {
@@ -432,7 +433,9 @@ func (w *window) fileTree(pal *palette) {
 					}
 				})
 			})
-		}).Select(w.treeSel).Label(func() string { return w.t("sidebar.changed_files_label") }).Style(s.Grow(1), s.Padding(0, 10, 0, 6))
+		}).Select(w.treeSel).Label(func() string { return w.t("sidebar.changed_files_label") }).Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 10, 0, 6)).TrackScroll(w.filesTreeScroll)
+			w.backToTopButton(pal, w.filesTreeScroll, true)
+		})
 	})
 
 	// Footer: category breakdown + viewed progress bar + Commit button
@@ -716,7 +719,8 @@ func (w *window) gitCommitGraphList(pal *palette) {
 	}, nil)
 	laneColors := pal.laneColors()
 
-	ui.List(filtered, func(cm git.Commit) string { return cm.Hash }, func(cm git.Commit, lr ui.ListRow) {
+	ui.Box().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+		ui.List(filtered, func(cm git.Commit) string { return cm.Hash }, func(cm git.Commit, lr ui.ListRow) {
 		isCurrent := func() bool {
 			src := w.sourceSig.Get()
 			if src.kind == sourceCommit {
@@ -888,7 +892,9 @@ func (w *window) gitCommitGraphList(pal *palette) {
 				w.commitActionsMenu(pal, commitItem)
 			})
 		})
-	}).Select(histSel).Label(func() string { return w.t("sidebar.history_label") }).Style(s.Grow(1), s.Padding(0, 12, 0, 6))
+	}).Select(histSel).Label(func() string { return w.t("sidebar.history_label") }).Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 12, 0, 6)).TrackScroll(w.gitHistoryScroll)
+		w.backToTopButton(pal, w.gitHistoryScroll, true)
+	})
 
 	if w.historyMore {
 		ui.Box().Style(s.Padding(8, 10)).Children(func() {
