@@ -67,7 +67,7 @@ func (w *window) debugSetup(setup string) {
 	case "unified":
 		cfg.Update(func(s *Settings) { s.DiffStyle = "unified" })
 	case "history":
-		w.tab.Set(1)
+		w.switchToGit()
 	case "commit":
 		w.toggleCommit()
 	case "palette":

@@ -1784,3 +1784,231 @@ func TestAIReviewConsistencyViewedAndFixUI(t *testing.T) {
 		t.Fatalf("untracked reads in TestAIReviewConsistencyViewedAndFixUI: %v", u)
 	}
 }
+
+func TestBranchTreeCompressionAndRemoteHosts(t *testing.T) {
+	remotes := []git.BranchInfo{
+		{Name: "upstream/main", Remote: true, Hash: "aaaa111"},
+		{Name: "origin/dependabot/maven/guava", Remote: true, Hash: "bbbb222"},
+		{Name: "origin/dependabot/maven/json", Remote: true, Hash: "cccc333"},
+		{Name: "origin/master", Remote: true, Hash: "dddd444"},
+	}
+	remoteTree := buildBranchTree(remotes, "remote")
+	if len(remoteTree.dirs) != 2 {
+		t.Fatalf("expected 2 remote hosts, got %+v", remoteTree.dirs)
+	}
+	origin := remoteTree.dirs[0]
+	upstream := remoteTree.dirs[1]
+	if origin.name != "origin" || !origin.isRemoteHost {
+		t.Fatalf("expected origin to be marked isRemoteHost, got %+v", origin)
+	}
+	if upstream.name != "upstream" || !upstream.isRemoteHost {
+		t.Fatalf("expected upstream to be marked isRemoteHost, got %+v", upstream)
+	}
+	if len(origin.branches) != 1 || origin.branches[0].display != "master" {
+		t.Fatalf("expected direct leaf 'master' under origin, got %+v", origin.branches)
+	}
+	if len(origin.dirs) != 1 || origin.dirs[0].name != "dependabot/maven" || origin.dirs[0].count != 2 || origin.dirs[0].isRemoteHost {
+		t.Fatalf("expected compressed folder 'dependabot/maven' (count=2, isRemoteHost=false), got %+v", origin.dirs)
+	}
+
+	locals := []git.BranchInfo{
+		{Name: "alpha/dev", Hash: "1111111"},
+		{Name: "zebra/sub/cur", Hash: "2222222", Current: true},
+		{Name: "feat/auth/oauth/google", Hash: "3333333"},
+	}
+	localTree := buildBranchTree(locals, "local")
+	if len(localTree.dirs) != 3 {
+		t.Fatalf("expected 3 top-level local dirs, got %+v", localTree.dirs)
+	}
+	if localTree.dirs[0].name != "zebra/sub" || !localTree.dirs[0].hasCurrent {
+		t.Fatalf("expected folder containing current branch sorted first and compressed to 'zebra/sub', got %+v", localTree.dirs[0])
+	}
+	if localTree.dirs[2].name != "feat/auth/oauth" || localTree.dirs[2].hasCurrent {
+		t.Fatalf("expected single-child chain compressed to 'feat/auth/oauth', got %+v", localTree.dirs[2])
+	}
+
+	tip := formatBranchTooltip(git.BranchInfo{
+		Name:     "master-springboot3",
+		Upstream: "origin/master-springboot3",
+		Ahead:    2,
+		Behind:   1,
+		Hash:     "f59bf864a",
+		Subject:  "feat(codec): add redis support",
+	})
+	for _, want := range []string{"master-springboot3 → origin/master-springboot3", "(↑2 ↓1)", "f59bf864a · feat(codec): add redis support"} {
+		if !strings.Contains(tip, want) {
+			t.Fatalf("expected branch tooltip to contain %q, got %q", want, tip)
+		}
+	}
+
+	tagTip := formatTagTooltip(git.TagInfo{
+		Name:    "v1.2.0",
+		Hash:    "abc1234",
+		Subject: "Release v1.2.0",
+	})
+	if tagTip != "v1.2.0\nabc1234 · Release v1.2.0" {
+		t.Fatalf("unexpected tag tooltip: %q", tagTip)
+	}
+}
+
+func TestGitRefsTreeLocalRemoteDistinction(t *testing.T) {
+	dir := testRepo(t)
+	w, tt := newTestWindow(t, dir)
+	w.switchToGit()
+
+	st := w.settingsSig.Peek()
+	st.Language = "en"
+	w.settings = st
+	w.settingsSig.Set(st)
+
+	w.branchSig.Set("master-springboot3")
+	w.gitBranchesSig.Set([]git.BranchInfo{
+		{Name: "upgrade/spring-boot-4", Hash: "4d7bdef6b"},
+		{Name: "master-springboot3", Hash: "f59bf864a", Current: true, Upstream: "origin/master-springboot3", Ahead: 2, Behind: 1},
+		{Name: "master", Hash: "7b7277dc7", Ahead: 155},
+		{Name: "origin/master", Remote: true, Hash: "7b7277dc7"},
+		{Name: "origin/dependabot/maven/com.google.guava", Remote: true, Hash: "4d9614c75"},
+		{Name: "origin/dependabot/maven/org.json-json", Remote: true, Hash: "b2cf253a3"},
+		{Name: "upstream/main", Remote: true, Hash: "9999aaaa"},
+	})
+	w.gitTagsSig.Set([]git.TagInfo{
+		{Name: "v2.0.0", Hash: "ee112233", Subject: "Release 2.0"},
+	})
+	w.gitStashesSig.Set([]git.StashEntry{
+		{Ref: "stash@{0}", Branch: "master-springboot3", Message: "wip: polish"},
+	})
+	tt.Frame()
+
+	enTexts := strings.Join(tt.Texts(), "\n")
+	for _, want := range []string{
+		"All", "HEAD", "LOCAL", "REMOTE", "TAGS", "STASHES",
+		"master-springboot3", "current", "↑2", "↓1", "↑155",
+		"origin", "upstream", "dependabot/maven", "com.google.guava",
+		"v2.0.0", "stash@{0}",
+	} {
+		if !strings.Contains(enTexts, want) {
+			t.Fatalf("expected %q in redesigned English refs sidebar, got:\n%s", want, enTexts)
+		}
+	}
+	for _, unwantedHash := range []string{"4d7bdef6b", "f59bf864a", "4d9614c75", "ee112233"} {
+		if strings.Contains(enTexts, unwantedHash) {
+			t.Fatalf("expected inline commit hash %q to stay hidden in tooltip, got:\n%s", unwantedHash, enTexts)
+		}
+	}
+
+	// Switch to Chinese and verify localization + section headers.
+	st.Language = "zh-CN"
+	w.settings = st
+	w.settingsSig.Set(st)
+	tt.Frame()
+
+	zhTexts := strings.Join(tt.Texts(), "\n")
+	for _, want := range []string{"全部提交", "HEAD", "本地分支", "远程分支", "标签", "贮藏", "当前", "dependabot/maven"} {
+		if !strings.Contains(zhTexts, want) {
+			t.Fatalf("expected %q in redesigned Chinese refs sidebar, got:\n%s", want, zhTexts)
+		}
+	}
+
+	// Filter to a non-matching query and verify empty-state + clear button.
+	w.gitBranchFilter.Set("no-such-branch-xyz")
+	tt.Frame()
+	if !tt.HasText(w.tPeek("sidebar.no_matches")) || !tt.HasText(w.tPeek("sidebar.clear_filters")) {
+		t.Fatalf("expected filter empty state in refs sidebar, got: %q", tt.Texts())
+	}
+	w.gitBranchFilter.Set("")
+	tt.Frame()
+
+	// Select a remote branch and verify filter chip renders in middle pane.
+	w.setGitLogFilter("origin/dependabot/maven/com.google.guava")
+	tt.Frame()
+	if !tt.HasText("origin/dependabot/maven/com.google.guava") {
+		t.Fatalf("expected selected remote branch filter chip in middle pane")
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked reads in TestGitRefsTreeLocalRemoteDistinction: %v", u)
+	}
+}
+
+func TestResolveBranchCheckoutPrecision(t *testing.T) {
+	dir := testRepo(t)
+	w, _ := newTestWindow(t, dir)
+
+	branches := []git.BranchInfo{
+		{Name: "master-springboot3", Current: true, Upstream: "origin/master-springboot3"},
+		{Name: "2.12", Upstream: "origin/2.12"},
+		{Name: "main", Upstream: "origin/main"},
+		{Name: "origin/master-springboot3", Remote: true},
+		{Name: "origin/2.12", Remote: true},
+		{Name: "origin/2.10", Remote: true},
+		{Name: "origin/main", Remote: true},
+		{Name: "upstream/main", Remote: true},
+	}
+
+	// 1. Local current branch -> no checkout action
+	if got := resolveBranchCheckout(branches[0], branches); got.kind != checkoutNone {
+		t.Fatalf("expected checkoutNone for current local branch, got %+v", got)
+	}
+
+	// 2. Local non-current branch -> checkoutLocal
+	pLocal := resolveBranchCheckout(branches[1], branches)
+	if pLocal.kind != checkoutLocal || pLocal.localName != "2.12" {
+		t.Fatalf("expected checkoutLocal for 2.12, got %+v", pLocal)
+	}
+
+	// 3. Remote branch without local counterpart -> checkoutTrackCreate ("2.10")
+	pCreate := resolveBranchCheckout(branches[5], branches)
+	if pCreate.kind != checkoutTrackCreate || pCreate.localName != "2.10" {
+		t.Fatalf("expected checkoutTrackCreate('2.10'), got %+v", pCreate)
+	}
+
+	// 4. Remote branch tracked by non-current local branch -> checkoutTrackSwitch ("2.12")
+	pSwitch := resolveBranchCheckout(branches[4], branches)
+	if pSwitch.kind != checkoutTrackSwitch || pSwitch.localName != "2.12" {
+		t.Fatalf("expected checkoutTrackSwitch('2.12'), got %+v", pSwitch)
+	}
+
+	// 5. Remote branch tracked by current local branch -> checkoutNone
+	if got := resolveBranchCheckout(branches[3], branches); got.kind != checkoutNone {
+		t.Fatalf("expected checkoutNone when tracking local branch is already current, got %+v", got)
+	}
+
+	// 6. Second remote sharing short name -> disambiguates as upstream-main
+	pAltCreate := resolveBranchCheckout(branches[7], branches)
+	if pAltCreate.kind != checkoutTrackCreate || pAltCreate.localName != "upstream-main" {
+		t.Fatalf("expected checkoutTrackCreate('upstream-main'), got %+v", pAltCreate)
+	}
+	withAlt := append(slices.Clone(branches), git.BranchInfo{Name: "upstream-main", Upstream: "upstream/main"})
+	pAltSwitch := resolveBranchCheckout(branches[7], withAlt)
+	if pAltSwitch.kind != checkoutTrackSwitch || pAltSwitch.localName != "upstream-main" {
+		t.Fatalf("expected checkoutTrackSwitch('upstream-main'), got %+v", pAltSwitch)
+	}
+
+	// Verify English and Chinese labels
+	st := w.settingsSig.Peek()
+	st.Language = "en"
+	w.settings = st
+	w.settingsSig.Set(st)
+	if got := w.checkoutActionLabel(pLocal, true); got != "Checkout" {
+		t.Fatalf("en local label = %q", got)
+	}
+	if got := w.checkoutActionLabel(pCreate, true); got != "Checkout as '2.10'" {
+		t.Fatalf("en remote create label = %q", got)
+	}
+	if got := w.checkoutActionLabel(pSwitch, true); got != "Switch to local '2.12'" {
+		t.Fatalf("en remote switch label = %q", got)
+	}
+
+	st.Language = "zh-CN"
+	w.settings = st
+	w.settingsSig.Set(st)
+	if got := w.checkoutActionLabel(pLocal, true); got != "切换" {
+		t.Fatalf("zh local label = %q", got)
+	}
+	if got := w.checkoutActionLabel(pCreate, true); got != "检出为本地分支 2.10" {
+		t.Fatalf("zh remote create label = %q", got)
+	}
+	if got := w.checkoutActionLabel(pSwitch, true); got != "切换到本地 2.12" {
+		t.Fatalf("zh remote switch label = %q", got)
+	}
+}

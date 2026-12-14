@@ -35,7 +35,7 @@ func TestI18nSourceKeysExist(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	callRe1 := regexp.MustCompile(`(?:w\.t|w\.tf|w\.tPeek)\(\s*"([a-z0-9_.-]+)"`)
+	callRe1 := regexp.MustCompile(`(?:w\.t|w\.tf|w\.tPeek|w\.tfPeek)\(\s*"([a-z0-9_.-]+)"`)
 	callRe2 := regexp.MustCompile(`(?:tr|trf)\(\s*[a-zA-Z_][a-zA-Z0-9_.]*,\s*"([a-z0-9_.-]+)"`)
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") || f == "i18n.go" {

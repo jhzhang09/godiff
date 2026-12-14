@@ -680,37 +680,40 @@ func (w *window) commitBanner(cm *git.Commit) {
 
 func (w *window) commitActionsMenu(pal *palette, cm git.Commit) {
 	roostMoreMenu(pal, func() string { return w.t("sidebar.commit_actions") + " · " + cm.Short }, func(m *ui.Menu) {
-		m.Item(w.t("git.cherry_pick")).OnClick(func() {
-			w.askGitConfirm(w.t("git.cherry_pick"), w.tf("git.confirm_cherry_pick", cm.Short), func() {
+		m.Item(w.tPeek("git.cherry_pick") + "…").OnClick(func() {
+			w.askGitConfirm(w.tPeek("git.cherry_pick"), w.tf("git.confirm_cherry_pick", cm.Short), func() {
 				w.runGitAction(w.tf("git.notice_cherry_picked", cm.Short), func() (string, error) {
 					return w.repo.CherryPick(cm.Hash)
 				})
 			})
 		})
-		m.Item(w.t("git.revert")).OnClick(func() {
-			w.askGitConfirm(w.t("git.revert"), w.tf("git.confirm_revert", cm.Short), func() {
+		m.Item(w.tPeek("git.revert") + "…").OnClick(func() {
+			w.askGitConfirm(w.tPeek("git.revert"), w.tf("git.confirm_revert", cm.Short), func() {
 				w.runGitAction(w.tf("git.notice_reverted", cm.Short), func() (string, error) {
 					return w.repo.RevertCommit(cm.Hash)
 				})
 			})
 		})
-		m.Item(w.t("git.new_branch")).OnClick(func() {
+		m.Separator()
+		m.Item(w.tPeek("git.new_branch_from")).OnClick(func() {
 			w.newBranchName.Set("")
 			w.newBranchBase.Set(cm.Hash)
 			w.newBranchOpen.Set(true)
 		})
-		m.Item(w.t("git.new_tag")).OnClick(func() {
+		m.Item(w.tPeek("git.new_tag_from")).OnClick(func() {
 			w.newTagName.Set("")
 			w.newTagRev.Set(cm.Hash)
 			w.newTagMsg.Set("")
 			w.newTagOpen.Set(true)
 		})
-		m.Item(w.t("git.reset")).OnClick(func() {
+		m.Separator()
+		m.Item(w.tPeek("git.reset")).Danger().OnClick(func() {
 			w.resetTargetRev.Set(cm.Hash)
 			w.resetMode.Set(1)
 			w.resetDialogOpen.Set(true)
 		})
-		m.Item(w.t("sidebar.copy_sha")).OnClick(func() {
+		m.Separator()
+		m.Item(w.tPeek("sidebar.copy_sha")).OnClick(func() {
 			if c := ui.Current(); c != nil {
 				c.WriteClipboard(cm.Hash)
 				c.Toast(w.tf("git.notice_copied", cm.Short))

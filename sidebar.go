@@ -322,6 +322,15 @@ func (w *window) fileTree(pal *palette) {
 	}, func() {
 		ui.Box().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 			ui.List(rows, func(r treeRow) string { return r.key }, func(r treeRow, lr ui.ListRow) {
+			rowKey := r.key
+			currentRow := func() treeRow {
+				for _, item := range rows.Get() {
+					if item.key == rowKey {
+						return item
+					}
+				}
+				return r
+			}
 			indent := float32(8 + r.depth*14)
 			baseBar := s.Transparent
 			if !r.dir {
@@ -336,7 +345,7 @@ func (w *window) fileTree(pal *palette) {
 					baseBar = pal.ref.Alpha(0.75)
 				}
 			}
-			ui.Row().Style(
+			rowEl := ui.Row().Style(
 				s.Padding(5, 8, 5, indent),
 				s.Gap(6),
 				s.Radius(radiusMd),
@@ -348,28 +357,41 @@ func (w *window) fileTree(pal *palette) {
 					return s.Transparent
 				}),
 				s.Hover(s.Background(pal.hover)),
-			).OnClick(func() {
+			)
+			if r.dir {
+				rowEl = rowEl.Expanded(func() bool {
+					_ = w.treeTick.Get()
+					return !w.closedDirs[rowKey]
+				})
+			}
+			filePath := ""
+			if !r.dir && r.file >= 0 && r.file < len(w.files) {
+				filePath = w.files[r.file].Path
+			}
+			rowEl.OnClick(func() {
 				if r.dir {
-					w.closedDirs[r.key] = !w.closedDirs[r.key]
+					w.closedDirs[rowKey] = !w.closedDirs[rowKey]
 					w.treeTick.Update(func(n int) int { return n + 1 })
 					return
 				}
-				if r.file >= 0 && r.file < len(w.files) {
+				if filePath != "" {
 					w.commitOpen.Set(false)
-					w.jumpToFileLine(w.files[r.file].Path, 0)
+					w.jumpToFileLine(filePath, 0)
 				}
 			}).Children(func() {
 				if r.dir {
-					ic := iconChevronDown
-					if w.closedDirs[r.key] {
-						ic = iconChevronRight
-					}
-					ui.Icon(ic).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true), s.AlignSelf(s.Center))
-					ui.Text(r.name).Style(s.FontSize(fontBody), s.FontWeight(s.Semibold), s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.Shrink(1), s.AlignSelf(s.Center))
-					if r.dirCount > 0 {
-						ui.Textf("%d", r.dirCount).Style(s.FontSize(fontMicro), s.Padding(1, 5), s.Radius(radiusSm),
+					ui.Icon(func() *ui.SVG {
+						_ = w.treeTick.Get()
+						if w.closedDirs[rowKey] {
+							return iconChevronRight
+						}
+						return iconChevronDown
+					}).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true), s.AlignSelf(s.Center))
+					ui.Text(func() string { return currentRow().name }).Style(s.FontSize(fontBody), s.FontWeight(s.Semibold), s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.Shrink(1), s.AlignSelf(s.Center))
+					ui.Show(func() bool { return currentRow().dirCount > 0 }, func() {
+						ui.Text(func() string { return fmt.Sprintf("%d", currentRow().dirCount) }).Style(s.FontSize(fontMicro), s.Padding(1, 5), s.Radius(radiusSm),
 							s.Background(pal.pill), s.TextColor(s.Palette.TextMuted), s.NoShrink(true), s.AlignSelf(s.Center))
-					}
+					}, nil)
 					return
 				}
 				roostAccentBar(func() s.Color {
@@ -405,12 +427,18 @@ func (w *window) fileTree(pal *palette) {
 							return s.Palette.Text
 						}),
 					)
-					if w.fileHasAINote(f.Path) {
+					ui.Show(func() bool {
+						_ = w.analysisTick.Get()
+						return w.fileHasAINote(filePath)
+					}, func() {
 						ui.Box().Style(s.Width(6), s.Height(6), s.Radius(radiusXs), s.Background(s.Palette.Accent))
-					}
-					if w.isViewed(f.File) {
+					}, nil)
+					ui.Show(func() bool {
+						_ = w.viewedTick.Get()
+						return w.isViewed(f.File)
+					}, func() {
 						ui.Text("✓").Style(s.FontSize(fontSmall), s.FontWeight(s.Bold), s.TextColor(pal.viewed))
-					}
+					}, nil)
 					if r.status != 0 {
 						sc := pal.muted
 						switch r.status {
@@ -582,15 +610,16 @@ func (w *window) gitLogPane(pal *palette) {
 					if labelRef == "HEAD" {
 						labelRef = w.t("git.head_branch")
 					}
+					branches := w.gitBranchesSig.Get()
 					var matched *git.BranchInfo
-					for _, b := range w.gitBranchesSig.Get() {
+					for _, b := range branches {
 						if b.Name == ref {
 							cp := b
 							matched = &cp
 							break
 						}
 					}
-					miniBtn := func(lbl string, primary bool, onClick func()) {
+					miniBtn := func(lbl, tip string, primary bool, onClick func()) {
 						bg := pal.headerBg
 						bd := pal.cardBorder
 						tc := s.Palette.Text
@@ -601,32 +630,61 @@ func (w *window) gitLogPane(pal *palette) {
 							tc = s.Palette.AccentText
 							hoverBg = s.Palette.Accent.Alpha(0.88)
 						}
-						ui.ButtonBase().Label(lbl).Style(
+						btn := ui.ButtonBase().Label(lbl).Style(
 							s.Height(22), s.Padding(0, 8), s.Radius(radiusSm),
 							s.BorderWidth(1), s.BorderColor(bd), s.Background(bg),
 							s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
 							s.Hover(s.Background(hoverBg)),
-						).OnClick(onClick).Children(func() {
+						).OnClick(onClick)
+						if tip != "" {
+							btn = btn.Tooltip(tip)
+						}
+						btn.Children(func() {
 							ui.Text(lbl).Style(s.FontSize(fontSmall), s.FontWeight(s.Medium), s.TextColor(tc), s.SingleLine(true))
 						})
 					}
+					chipIcon := iconBranch
+					chipCol := s.Palette.Accent
+					chipBg := s.Palette.Accent.Alpha(0.12)
+					switch {
+					case matched != nil && matched.Remote:
+						chipIcon = iconCloud
+						chipCol = pal.violet
+						chipBg = pal.violet.Alpha(0.13)
+					case matched != nil || ref == "HEAD":
+						chipIcon = iconBranch
+						chipCol = pal.addText
+						chipBg = pal.addBg
+					default:
+						for _, tg := range w.gitTagsSig.Get() {
+							if tg.Name == ref {
+								chipIcon = iconTag
+								chipCol = pal.ref
+								chipBg = pal.ref.Alpha(0.14)
+								break
+							}
+						}
+					}
 					ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
 						ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Padding(2, 7), s.Radius(radiusSm),
-							s.Background(s.Palette.Accent.Alpha(0.12)), s.Shrink(1), s.MinWidth(0)).Children(func() {
-							ui.Icon(iconBranch).Style(s.Width(11), s.Height(11), s.TextColor(s.Palette.Accent), s.NoShrink(true))
-							ui.Text(labelRef).Style(s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Accent), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+							s.Background(chipBg), s.Shrink(1), s.MinWidth(0)).Children(func() {
+							ui.Icon(chipIcon).Style(s.Width(11), s.Height(11), s.TextColor(chipCol), s.NoShrink(true))
+							ui.Text(labelRef).Style(s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.TextColor(chipCol), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 						})
 						ui.Box().Style(s.Grow(1))
 						if matched != nil && !matched.Current {
 							br := *matched
-							miniBtn(w.t("git.checkout"), true, func() {
-								w.checkoutBranchSafe(br.Name, br.Remote)
-							})
-							miniBtn(w.t("git.diff_short"), false, func() {
+							checkoutPlan := resolveBranchCheckout(br, branches)
+							if checkoutPlan.kind != checkoutNone {
+								miniBtn(w.checkoutCompactLabel(checkoutPlan), w.checkoutActionLabel(checkoutPlan, false), true, func() {
+									w.checkoutBranchSafe(br.Name, br.Remote)
+								})
+							}
+							miniBtn(w.t("git.diff_short"), w.t("git.compare_diff"), false, func() {
 								w.setSource(source{kind: sourceBranch, ref: br.Name})
 							})
 						}
-						miniBtn(w.t("git.clear_filter"), false, func() {
+						miniBtn(w.t("git.clear_filter"), "", false, func() {
 							w.setGitLogFilter("")
 						})
 					})

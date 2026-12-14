@@ -200,3 +200,74 @@ func TestArchiveFileIconRendersWithoutPanic(t *testing.T) {
 		t.Fatalf("untracked reads: %v", u)
 	}
 }
+
+func TestFileTreeReactiveRowState(t *testing.T) {
+	w, tt := newTestWindow(t, testRepo(t))
+	st := w.settingsSig.Peek()
+	st.Language = "en"
+	st.SplitStagedUnstaged = true
+	w.settings = st
+	w.settingsSig.Set(st)
+	tt.Frame()
+
+	countText := func(s string) int {
+		n := 0
+		for _, tx := range tt.Texts() {
+			if tx == s {
+				n++
+			}
+		}
+		return n
+	}
+
+	// 1. Directory collapse/expand updates live state without untracked reads.
+	if countText("long.txt") != 2 {
+		t.Fatalf("expected long.txt in both sidebar and diff card when expanded, got: %q", tt.Texts())
+	}
+	if err := tt.Click("docs"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !w.closedDirs["d:unstaged/docs"] || countText("long.txt") != 1 {
+		t.Fatalf("expected docs dir collapsed and long.txt hidden from sidebar, got: %q", tt.Texts())
+	}
+	if err := tt.Click("docs"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if w.closedDirs["d:unstaged/docs"] || countText("long.txt") != 2 {
+		t.Fatalf("expected docs dir reopened and long.txt visible again, got: %q", tt.Texts())
+	}
+
+	// 2. Marking a file viewed updates the reused ui.List row immediately.
+	if len(w.files) == 0 {
+		t.Fatal("expected working tree files")
+	}
+	target := w.files[0]
+	w.setViewed(target, true)
+	tt.Frame()
+	if !tt.HasText("✓") {
+		t.Fatalf("expected viewed checkmark ✓ in reused file row, got: %q", tt.Texts())
+	}
+	w.setViewed(target, false)
+	tt.Frame()
+	if tt.HasText("✓") {
+		t.Fatalf("expected viewed checkmark ✓ removed after unmarking, got: %q", tt.Texts())
+	}
+
+	// 3. Language switch updates reused section header row ("Unstaged (...)" -> "未暂存 (...)").
+	if !tt.HasText("Unstaged (") {
+		t.Fatalf("expected English Unstaged section header, got: %q", tt.Texts())
+	}
+	st.Language = "zh-CN"
+	w.settings = st
+	w.settingsSig.Set(st)
+	tt.Frame()
+	if !tt.HasText("未暂存 (") {
+		t.Fatalf("expected Chinese 未暂存 section header in reused row, got: %q", tt.Texts())
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked reads: %v", u)
+	}
+}

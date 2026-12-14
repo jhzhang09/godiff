@@ -86,10 +86,105 @@ func isCheckoutDirtyConflict(errMsg string) bool {
 		strings.Contains(low, "please commit your changes or stash them")
 }
 
+type branchCheckoutKind uint8
+
+const (
+	checkoutNone branchCheckoutKind = iota
+	checkoutLocal
+	checkoutTrackCreate
+	checkoutTrackSwitch
+)
+
+type branchCheckoutPlan struct {
+	kind      branchCheckoutKind
+	localName string
+}
+
+// resolveBranchCheckout mirrors internal/git/workflow.go's CheckoutBranch so
+// menus, banners, and notices describe the exact operation that will run.
+func resolveBranchCheckout(br git.BranchInfo, allBranches []git.BranchInfo) branchCheckoutPlan {
+	if !br.Remote {
+		if br.Current {
+			return branchCheckoutPlan{kind: checkoutNone}
+		}
+		return branchCheckoutPlan{kind: checkoutLocal, localName: br.Name}
+	}
+
+	localByName := make(map[string]git.BranchInfo, len(allBranches))
+	for _, b := range allBranches {
+		if !b.Remote {
+			localByName[b.Name] = b
+		}
+	}
+
+	remoteName, shortBranch, ok := strings.Cut(br.Name, "/")
+	local := br.Name
+	if ok && shortBranch != "" {
+		local = shortBranch
+	}
+	existing, exists := localByName[local]
+	if !exists {
+		return branchCheckoutPlan{kind: checkoutTrackCreate, localName: local}
+	}
+	if existing.Upstream == br.Name {
+		if existing.Current {
+			return branchCheckoutPlan{kind: checkoutNone, localName: local}
+		}
+		return branchCheckoutPlan{kind: checkoutTrackSwitch, localName: local}
+	}
+	if ok && remoteName != "" {
+		alt := remoteName + "-" + local
+		if altBr, altExists := localByName[alt]; altExists {
+			if altBr.Current {
+				return branchCheckoutPlan{kind: checkoutNone, localName: alt}
+			}
+			return branchCheckoutPlan{kind: checkoutTrackSwitch, localName: alt}
+		}
+		return branchCheckoutPlan{kind: checkoutTrackCreate, localName: alt}
+	}
+	if existing.Current {
+		return branchCheckoutPlan{kind: checkoutNone, localName: local}
+	}
+	return branchCheckoutPlan{kind: checkoutTrackSwitch, localName: local}
+}
+
+func (w *window) checkoutActionLabel(plan branchCheckoutPlan, peek bool) string {
+	t := w.t
+	tf := w.tf
+	if peek {
+		t = w.tPeek
+		tf = w.tfPeek
+	}
+	switch plan.kind {
+	case checkoutLocal:
+		return t("git.checkout")
+	case checkoutTrackCreate:
+		return tf("git.checkout_as_local", plan.localName)
+	case checkoutTrackSwitch:
+		return tf("git.switch_to_local", plan.localName)
+	default:
+		return ""
+	}
+}
+
+func (w *window) checkoutCompactLabel(plan branchCheckoutPlan) string {
+	switch plan.kind {
+	case checkoutLocal:
+		return w.t("git.checkout")
+	case checkoutTrackCreate:
+		return w.t("git.checkout_local_short")
+	case checkoutTrackSwitch:
+		return w.t("git.switch_local_short")
+	default:
+		return ""
+	}
+}
+
 func (w *window) checkoutBranchSafe(name string, remote bool) {
 	if w.repo == nil {
 		return
 	}
+	plan := resolveBranchCheckout(git.BranchInfo{Name: name, Remote: remote}, w.gitBranchesSig.Peek())
 	w.gitBusy.Set(true)
 	w.gitErr.Set("")
 	w.gitNotice.Set("")
@@ -107,7 +202,14 @@ func (w *window) checkoutBranchSafe(name string, remote bool) {
 					w.gitCheckoutFailedRemote.Set(remote)
 				}
 			} else {
-				w.gitNotice.Set(w.tf("git.notice_checked_out", name))
+				switch {
+				case plan.kind == checkoutTrackCreate && plan.localName != "":
+					w.gitNotice.Set(w.tfPeek("git.notice_checked_out_local", plan.localName))
+				case plan.localName != "":
+					w.gitNotice.Set(w.tfPeek("git.notice_checked_out", plan.localName))
+				default:
+					w.gitNotice.Set(w.tfPeek("git.notice_checked_out", name))
+				}
 				w.gitSelectedBranch.Set("")
 				if w.source.kind != sourceWorkingTree {
 					w.setSource(source{kind: sourceWorkingTree})
@@ -131,11 +233,13 @@ type branchLeaf struct {
 }
 
 type branchTreeNode struct {
-	name     string
-	key      string
-	dirs     []*branchTreeNode
-	branches []branchLeaf
-	count    int
+	name         string
+	key          string
+	isRemoteHost bool
+	hasCurrent   bool
+	dirs         []*branchTreeNode
+	branches     []branchLeaf
+	count        int
 }
 
 func buildBranchTree(branches []git.BranchInfo, scope string) *branchTreeNode {
@@ -158,7 +262,11 @@ func buildBranchTree(branches []git.BranchInfo, scope string) *branchTreeNode {
 			}
 			child := dirMap[cur][seg]
 			if child == nil {
-				child = &branchTreeNode{name: seg, key: curKey}
+				child = &branchTreeNode{
+					name:         seg,
+					key:          curKey,
+					isRemoteHost: scope == "remote" && i == 0,
+				}
 				dirMap[cur][seg] = child
 				cur.dirs = append(cur.dirs, child)
 			}
@@ -172,11 +280,30 @@ func buildBranchTree(branches []git.BranchInfo, scope string) *branchTreeNode {
 
 	var finalize func(n *branchTreeNode, isRoot bool) int
 	finalize = func(n *branchTreeNode, isRoot bool) int {
+		for !isRoot && !n.isRemoteHost && len(n.branches) == 0 && len(n.dirs) == 1 {
+			only := n.dirs[0]
+			n.name = n.name + "/" + only.name
+			n.key = only.key
+			n.dirs = only.dirs
+			n.branches = only.branches
+		}
 		total := len(n.branches)
+		for _, b := range n.branches {
+			if b.info.Current {
+				n.hasCurrent = true
+				break
+			}
+		}
 		if len(n.branches) > 1 {
 			sort.SliceStable(n.branches, func(i, j int) bool {
 				return n.branches[i].info.Current && !n.branches[j].info.Current
 			})
+		}
+		for _, d := range n.dirs {
+			total += finalize(d, false)
+			if d.hasCurrent {
+				n.hasCurrent = true
+			}
 		}
 		sort.SliceStable(n.dirs, func(i, j int) bool {
 			if isRoot && scope == "remote" {
@@ -187,16 +314,60 @@ func buildBranchTree(branches []git.BranchInfo, scope string) *branchTreeNode {
 					return false
 				}
 			}
+			if n.dirs[i].hasCurrent != n.dirs[j].hasCurrent {
+				return n.dirs[i].hasCurrent
+			}
 			return strings.ToLower(n.dirs[i].name) < strings.ToLower(n.dirs[j].name)
 		})
-		for _, d := range n.dirs {
-			total += finalize(d, false)
-		}
 		n.count = total
 		return total
 	}
 	finalize(root, true)
 	return root
+}
+
+func formatRefMeta(hash, subject string) string {
+	switch {
+	case hash != "" && subject != "":
+		return hash + " · " + subject
+	case hash != "":
+		return hash
+	default:
+		return subject
+	}
+}
+
+func formatBranchTooltip(br git.BranchInfo) string {
+	var b strings.Builder
+	b.WriteString(br.Name)
+	if br.Upstream != "" {
+		b.WriteString(" → ")
+		b.WriteString(br.Upstream)
+	}
+	if br.Ahead > 0 || br.Behind > 0 {
+		var parts []string
+		if br.Ahead > 0 {
+			parts = append(parts, fmt.Sprintf("↑%d", br.Ahead))
+		}
+		if br.Behind > 0 {
+			parts = append(parts, fmt.Sprintf("↓%d", br.Behind))
+		}
+		b.WriteString(" (")
+		b.WriteString(strings.Join(parts, " "))
+		b.WriteString(")")
+	}
+	if meta := formatRefMeta(br.Hash, br.Subject); meta != "" {
+		b.WriteByte('\n')
+		b.WriteString(meta)
+	}
+	return b.String()
+}
+
+func formatTagTooltip(tg git.TagInfo) string {
+	if meta := formatRefMeta(tg.Hash, tg.Subject); meta != "" {
+		return tg.Name + "\n" + meta
+	}
+	return tg.Name
 }
 
 // gitRefsTree renders the left column of the IDEA-style 3-column Git workspace:
@@ -344,495 +515,664 @@ func (w *window) gitRefsTree(pal *palette) {
 		ui.TextInput(w.gitBranchFilter).Placeholder(func() string { return w.t("git.filter_refs") }).Style(s.Grow(1))
 	})
 
-	// Unified IDEA Refs Tree (Scope Pins + Local + Remote + Tags + Stashes)
+	// Pinned Commit-Log Scope Segmented Strip (All / HEAD)
+	ui.Dynamic(func() {
+		filterRef := w.gitLogFilterRef.Get()
+		inReflog := w.gitShowReflog.Get()
+		curBranch := w.branchSig.Get()
+		allLabel := w.t("git.all_commits")
+		headTip := w.t("git.head_branch")
+		if curBranch != "" && curBranch != "HEAD" {
+			headTip = "HEAD (" + curBranch + ")"
+		}
+		renderScopeSeg := func(label, tip string, ic *ui.SVG, activeCol s.Color, active bool, targetRef string) {
+			bg := s.Transparent
+			txtCol := s.Palette.TextMuted
+			icCol := s.Palette.TextMuted
+			wt := s.Medium
+			attrs := []s.Attr{
+				s.Grow(1),
+				s.MinWidth(0),
+				s.Height(24),
+				s.Padding(0, 6),
+				s.Radius(radiusSm),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Gap(5),
+			}
+			if active {
+				bg = pal.surfaceElevated
+				txtCol = pal.inkPrimary
+				icCol = activeCol
+				wt = s.Semibold
+				attrs = append(attrs, s.Background(bg), s.Shadow(shadowThumb(pal)))
+			} else {
+				attrs = append(attrs, s.Background(bg), s.Hover(s.Background(pal.hover)))
+			}
+			ui.ButtonBase().Label(label).Tooltip(tip).Style(attrs...).OnClick(func() {
+				w.gitSelectedBranch.Set("")
+				w.setGitLogFilter(targetRef)
+			}).Children(func() {
+				ui.Icon(ic).Style(s.Width(11), s.Height(11), s.TextColor(icCol), s.NoShrink(true))
+				ui.Text(label).Style(s.FontSize(fontSmall), s.FontWeight(wt), s.TextColor(txtCol), s.SingleLine(true))
+			})
+		}
+
+		ui.Row().Style(
+			s.Margin(0, 10, 6),
+			s.Padding(3),
+			s.Radius(radiusMd),
+			s.Background(pal.pill),
+			s.Gap(2),
+			s.NoShrink(true),
+		).Children(func() {
+			renderScopeSeg(allLabel, allLabel, iconLayers, s.Palette.Accent, filterRef == "" && !inReflog, "")
+			renderScopeSeg("HEAD", headTip, iconCommit, pal.addText, filterRef == "HEAD" && !inReflog, "HEAD")
+		})
+	})
+
+	type refSectionTheme struct {
+		icon      *ui.SVG
+		accent    s.Color
+		bar       s.Color
+		tintBg    s.Color
+		pillBg    s.Color
+		railColor s.Color
+		selBg     s.Color
+	}
+
+	localTheme := refSectionTheme{
+		icon:      iconLaptop,
+		accent:    pal.addText,
+		bar:       pal.addBar,
+		tintBg:    pal.addBar.Alpha(0.09),
+		pillBg:    pal.addBar.Alpha(0.14),
+		railColor: pal.addBar.Alpha(0.30),
+		selBg:     pal.addBg,
+	}
+	remoteTheme := refSectionTheme{
+		icon:      iconCloud,
+		accent:    pal.violet,
+		bar:       pal.violet,
+		tintBg:    pal.violet.Alpha(0.09),
+		pillBg:    pal.violet.Alpha(0.14),
+		railColor: pal.violet.Alpha(0.34),
+		selBg:     pal.violet.Alpha(0.14),
+	}
+	tagTheme := refSectionTheme{
+		icon:      iconTag,
+		accent:    pal.ref,
+		bar:       pal.ref,
+		tintBg:    pal.ref.Alpha(0.09),
+		pillBg:    pal.ref.Alpha(0.14),
+		railColor: pal.ref.Alpha(0.30),
+		selBg:     pal.ref.Alpha(0.14),
+	}
+	stashTheme := refSectionTheme{
+		icon:      iconStash,
+		accent:    pal.ref,
+		bar:       pal.ref,
+		tintBg:    pal.ref.Alpha(0.09),
+		pillBg:    pal.ref.Alpha(0.14),
+		railColor: pal.ref.Alpha(0.30),
+		selBg:     pal.ref.Alpha(0.14),
+	}
+
+	// Unified IDEA Refs Tree (Local + Remote + Tags + Stashes)
 	ui.Box().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 		ui.ScrollView().TrackScroll(w.gitRefsScroll).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Padding(0, 14, 16, 8), s.Gap(3)).Children(func() {
-			ui.Dynamic(func() {
-				_ = w.gitRefDirsTick.Get()
-				filterRef := w.gitLogFilterRef.Get()
-				branches := w.gitBranchesSig.Get()
-				tags := w.gitTagsSig.Get()
-				stashes := w.gitStashesSig.Get()
-				q := strings.ToLower(strings.TrimSpace(w.gitBranchFilter.Get()))
-				curBranch := w.branchSig.Get()
+			ui.Column().Style(s.Width(s.Fill), s.Padding(2, 10, 18, 8), s.Gap(2)).Children(func() {
+				ui.Dynamic(func() {
+					_ = w.gitRefDirsTick.Get()
+					filterRef := w.gitLogFilterRef.Get()
+					branches := w.gitBranchesSig.Get()
+					tags := w.gitTagsSig.Get()
+					stashes := w.gitStashesSig.Get()
+					q := strings.ToLower(strings.TrimSpace(w.gitBranchFilter.Get()))
 
-				// Scope Pins: All / HEAD
-				renderPin := func(label, targetRef string, active bool) {
-					ui.ButtonBase().Label(label).Style(
-						s.Width(s.Fill), s.Padding(5, 8, 5, 4), s.Radius(radiusMd),
-						s.Background(func() s.Color {
-							if active {
-								return pal.rowSelected
-							}
-							return s.Transparent
-						}),
-						s.Hover(s.Background(pal.hover)),
-					).OnClick(func() {
-						w.gitSelectedBranch.Set("")
-						w.setGitLogFilter(targetRef)
-					}).Children(func() {
-						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-							ui.Box().Style(s.Width(3), s.Height(14), s.Radius(radiusXs), s.NoShrink(true),
-								s.Background(func() s.Color {
-									if active {
-										return s.Palette.Accent
-									}
-									return s.Transparent
-								}))
-							ui.Icon(iconBranch).Style(s.Width(12), s.Height(12), s.NoShrink(true), s.TextColor(func() s.Color {
-								if active {
-									return s.Palette.Accent
-								}
-								return s.Palette.TextMuted
-							}))
-							ui.Text(label).Style(s.FontSize(fontBody), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
-								s.FontWeight(func() s.Weight {
-									if active {
-										return s.Semibold
-									}
-									return s.Regular
-								}),
-								s.TextColor(func() s.Color {
-									if active {
-										return s.Palette.Accent
-									}
-									return s.Palette.Text
-								}))
-						})
-					})
-				}
-
-				renderPin(w.t("git.all_commits"), "", filterRef == "" && !w.gitShowReflog.Get())
-				headLabel := w.t("git.head_branch")
-				if curBranch != "" && curBranch != "HEAD" {
-					headLabel = "HEAD (" + curBranch + ")"
-				}
-				renderPin(headLabel, "HEAD", filterRef == "HEAD" && !w.gitShowReflog.Get())
-
-				var local, remote []git.BranchInfo
-				for _, b := range branches {
-					if q != "" && !strings.Contains(strings.ToLower(b.Name), q) {
-						continue
+					var local, remote []git.BranchInfo
+					for _, b := range branches {
+						if q != "" && !strings.Contains(strings.ToLower(b.Name), q) {
+							continue
+						}
+						if b.Remote {
+							remote = append(remote, b)
+						} else {
+							local = append(local, b)
+						}
 					}
-					if b.Remote {
-						remote = append(remote, b)
-					} else {
-						local = append(local, b)
-					}
-				}
 
-				renderSectionHeader := func(title string, openSig *ui.Signal[bool], onAdd func(), addTip string) {
-					ui.Row().Style(s.Width(s.Fill), s.Padding(8, 4, 2), s.Align(s.Center), s.Gap(4)).Children(func() {
-						ui.ButtonBase().Label(title).Style(s.Grow(1), s.MinWidth(0), s.Padding(3, 4), s.Radius(radiusSm), s.Hover(s.Background(pal.hover))).OnClick(func() {
-							openSig.Update(func(v bool) bool { return !v })
-						}).Children(func() {
-							ui.Row().Style(s.Width(s.Fill), s.Justify(s.Start), s.Align(s.Center), s.Gap(4)).Children(func() {
-								ui.Icon(func() *ui.SVG {
-									if openSig.Get() {
-										return iconChevronDown
-									}
-									return iconChevronRight
-								}).Style(s.Width(11), s.Height(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-								ui.Text(title).Style(s.FontSize(fontMicro), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+					var filteredTags []git.TagInfo
+					for _, tg := range tags {
+						if q != "" && !strings.Contains(strings.ToLower(tg.Name), q) {
+							continue
+						}
+						filteredTags = append(filteredTags, tg)
+					}
+
+					var filteredStashes []git.StashEntry
+					for _, st := range stashes {
+						if q != "" && !strings.Contains(strings.ToLower(st.Ref+" "+st.Message), q) {
+							continue
+						}
+						filteredStashes = append(filteredStashes, st)
+					}
+
+					if q != "" && len(local) == 0 && len(remote) == 0 && len(filteredTags) == 0 && len(filteredStashes) == 0 {
+						ui.Column().Style(s.Width(s.Fill), s.Padding(20, 12), s.Gap(8), s.Align(s.Center)).Children(func() {
+							ui.Text(w.t("sidebar.no_matches")).Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted))
+							ui.Button(w.t("sidebar.clear_filters")).OnClick(func() {
+								w.gitBranchFilter.Set("")
 							})
 						})
-						if onAdd != nil {
-							ui.ButtonBase().Label(addTip).Tooltip(addTip).
-								Style(s.Padding(2, 4), s.Radius(radiusSm), s.NoShrink(true), s.Hover(s.Background(pal.hover))).
-								OnClick(onAdd).
-								Children(func() {
-									ui.Icon(iconPlus).Style(s.Width(11), s.Height(11), s.TextColor(s.Palette.TextMuted))
-								})
-						}
-					})
-				}
+						return
+					}
 
-				renderBranchLeaf := func(leaf branchLeaf, depth int) {
-					br := leaf.info
-					isFiltered := filterRef == br.Name
-					indent := float32(depth) * 14
-					ui.Row().Style(
-						s.Width(s.Fill),
-						s.Padding(4, 6, 4, 4+indent),
-						s.Radius(radiusMd),
-						s.Align(s.Center),
-						s.Gap(6),
-						s.Background(func() s.Color {
-							if isFiltered {
-								return pal.rowSelected
+					renderSectionHeader := func(title string, count int, theme refSectionTheme, openSig *ui.Signal[bool], showDivider bool, onAdd func(), addTip string) {
+						if showDivider {
+							ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Margin(8, 2, 6), s.Background(pal.lineSubtle))
+						}
+						ui.Row().Style(
+							s.Width(s.Fill),
+							s.Padding(3, 4),
+							s.Radius(radiusSm),
+							s.Align(s.Center),
+							s.Gap(4),
+							s.Background(theme.tintBg),
+						).Children(func() {
+							ui.ButtonBase().Label(title).Style(
+								s.Grow(1), s.MinWidth(0), s.Padding(2, 4), s.Radius(radiusXs), s.Hover(s.Background(pal.hover)),
+							).OnClick(func() {
+								openSig.Update(func(v bool) bool { return !v })
+							}).Children(func() {
+								ui.Row().Style(s.Width(s.Fill), s.Justify(s.Start), s.Align(s.Center), s.Gap(5)).Children(func() {
+									ui.Icon(func() *ui.SVG {
+										if openSig.Get() {
+											return iconChevronDown
+										}
+										return iconChevronRight
+									}).Style(s.Width(10), s.Height(10), s.TextColor(theme.accent.Alpha(0.8)), s.NoShrink(true))
+									ui.Icon(theme.icon).Style(s.Width(12), s.Height(12), s.TextColor(theme.accent), s.NoShrink(true))
+									ui.Text(title).Style(s.FontSize(fontSmall), s.FontWeight(s.Bold), s.TextColor(theme.accent), s.SingleLine(true))
+									ui.Box().Style(s.Grow(1))
+									ui.Text(fmt.Sprintf("%d", count)).Style(
+										s.Font(w.codeFont()), s.FontSize(fontMicro), s.FontWeight(s.Semibold),
+										s.TextColor(theme.accent), s.Padding(1, 6), s.Radius(radiusPill),
+										s.Background(theme.pillBg), s.NoShrink(true),
+									)
+								})
+							})
+							if onAdd != nil {
+								ui.ButtonBase().Label(addTip).Tooltip(addTip).
+									Style(s.Width(20), s.Height(20), s.Radius(radiusSm), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true), s.Hover(s.Background(pal.hover))).
+									OnClick(onAdd).
+									Children(func() {
+										ui.Icon(iconPlus).Style(s.Width(11), s.Height(11), s.TextColor(theme.accent))
+									})
 							}
-							return s.Transparent
-						}),
-						s.Hover(s.Background(pal.hover)),
-					).Children(func() {
-						ui.Box().Style(s.Width(3), s.Height(14), s.Radius(radiusXs), s.NoShrink(true),
-							s.Background(func() s.Color {
-								if isFiltered {
-									return s.Palette.Accent
+						})
+					}
+
+					renderSectionBody := func(theme refSectionTheme, children func()) {
+						ui.Column().Style(
+							s.Width(s.Fill),
+							s.Margin(3, 0, 2, 7),
+							s.Padding(1, 0, 1, 6),
+							s.BorderWidth(0, 0, 0, 2),
+							s.BorderColor(theme.railColor),
+							s.Gap(1),
+						).Children(children)
+					}
+
+					selectableRowAttrs := func(indent float32, active bool, bg s.Color) []s.Attr {
+						attrs := []s.Attr{
+							s.Width(s.Fill),
+							s.Padding(4, 4, 4, 3+indent),
+							s.Radius(radiusSm),
+							s.Align(s.Center),
+							s.Gap(4),
+							s.Background(bg),
+						}
+						if !active {
+							attrs = append(attrs, s.Hover(s.Background(pal.hover)))
+						}
+						return attrs
+					}
+
+					renderSelectionBar := func(active bool, barCol s.Color) {
+						col := s.Transparent
+						if active {
+							col = barCol
+						}
+						ui.Box().Style(s.Width(3), s.Height(14), s.Radius(radiusPill), s.NoShrink(true), s.Background(col))
+					}
+
+					renderMoreBtn := func(tip string, active bool, buildMenu func(*ui.Menu)) {
+						op := float32(0)
+						if active {
+							op = 0.7
+						}
+						ui.ButtonBase().Label(tip).Tooltip(tip).
+							Style(
+								s.Width(20), s.Height(20), s.Radius(radiusSm),
+								s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+								s.Opacity(op),
+								s.GroupHover(s.Opacity(1)),
+								s.GroupFocusWithin(s.Opacity(1)),
+								s.Hover(s.Background(pal.hover)),
+							).
+							Children(func() {
+								ui.Icon(iconMore).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted))
+							}).
+							Menu(buildMenu)
+					}
+
+					renderBranchLeaf := func(leaf branchLeaf, depth int, theme refSectionTheme) {
+						br := leaf.info
+						isFiltered := filterRef == br.Name
+						indent := float32(depth) * 10
+						bg := s.Transparent
+						if isFiltered {
+							bg = theme.selBg
+						} else if br.Current {
+							bg = pal.addBar.Alpha(0.05)
+						}
+						checkoutPlan := resolveBranchCheckout(br, branches)
+						buildMenu := func(m *ui.Menu) {
+							if checkoutPlan.kind != checkoutNone {
+								m.Item(w.checkoutActionLabel(checkoutPlan, true)).OnClick(func() {
+									w.checkoutBranchSafe(br.Name, br.Remote)
+								})
+							}
+							if !br.Current {
+								m.Item(w.tPeek("git.compare_diff")).OnClick(func() {
+									w.setSource(source{kind: sourceBranch, ref: br.Name})
+								})
+							}
+							m.Item(w.tPeek("git.new_branch_from")).OnClick(func() {
+								w.newBranchName.Set("")
+								w.newBranchBase.Set(br.Name)
+								w.newBranchOpen.Set(true)
+							})
+							m.Separator()
+							m.Item(w.tPeek("git.copy_name")).OnClick(func() {
+								if c := ui.Current(); c != nil {
+									c.WriteClipboard(br.Name)
+									c.Toast(w.tf("git.notice_copied", br.Name))
 								}
-								return s.Transparent
-							}))
-						ui.ButtonBase().Label(br.Name).Style(s.Grow(1), s.MinWidth(0)).OnClick(func() {
-							w.setGitLogFilter(br.Name)
-						}).Children(func() {
-							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(5)).Children(func() {
-								if br.Current {
-									ui.Box().Style(s.Width(6), s.Height(6), s.Radius(radiusXs), s.Background(pal.addBar), s.NoShrink(true))
-								} else {
-									ui.Icon(iconBranch).Style(s.Width(12), s.Height(12), s.NoShrink(true), s.TextColor(func() s.Color {
-										if isFiltered {
-											return s.Palette.Accent
-										}
-										return s.Palette.TextMuted
-									}))
+							})
+							if !br.Current {
+								m.Separator()
+								m.Item(w.tPeek("git.merge") + "…").OnClick(func() {
+									w.askGitConfirm(
+										w.tPeek("git.merge"),
+										w.tf("git.confirm_merge", br.Name, w.branchSig.Peek()),
+										func() {
+											w.runGitAction(w.tf("git.notice_merged", br.Name), func() (string, error) {
+												return w.repo.MergeBranch(br.Name)
+											})
+										},
+									)
+								})
+								m.Item(w.tPeek("git.rebase") + "…").OnClick(func() {
+									w.askGitConfirm(
+										w.tPeek("git.rebase"),
+										w.tf("git.confirm_rebase", w.branchSig.Peek(), br.Name),
+										func() {
+											w.runGitAction(w.tf("git.notice_rebased", br.Name), func() (string, error) {
+												return w.repo.RebaseBranch(br.Name)
+											})
+										},
+									)
+								})
+							}
+							if !br.Remote {
+								m.Separator()
+								m.Item(w.tPeek("git.rename") + "…").OnClick(func() {
+									w.renameBranchOld.Set(br.Name)
+									w.renameBranchNew.Set(br.Name)
+									w.renameBranchOpen.Set(true)
+								})
+								if !br.Current {
+									m.Item(w.tPeek("git.delete") + "…").Danger().OnClick(func() {
+										w.askGitConfirm(
+											w.tPeek("git.delete"),
+											w.tf("git.confirm_delete_branch", br.Name),
+											func() {
+												w.runGitAction(w.tf("git.notice_deleted", br.Name), func() (string, error) {
+													return "", w.repo.DeleteBranch(br.Name, false)
+												})
+											},
+										)
+									})
+									m.Item(w.tPeek("git.force_delete") + "…").Danger().OnClick(func() {
+										w.askGitConfirm(
+											w.tPeek("git.force_delete"),
+											w.tf("git.confirm_force_delete_branch", br.Name),
+											func() {
+												w.runGitAction(w.tf("git.notice_force_deleted", br.Name), func() (string, error) {
+													return "", w.repo.DeleteBranch(br.Name, true)
+												})
+											},
+										)
+									})
 								}
-								ui.Text(leaf.display).Style(s.FontSize(fontBody), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
-									s.FontWeight(func() s.Weight {
-										if br.Current || isFiltered {
-											return s.Semibold
+							} else {
+								m.Separator()
+								m.Item(w.tPeek("git.delete_remote") + "…").Danger().OnClick(func() {
+									w.askGitConfirm(
+										w.tPeek("git.delete_remote"),
+										w.tf("git.confirm_delete_remote", br.Name),
+										func() {
+											w.runGitAction(w.tf("git.notice_deleted_remote", br.Name), func() (string, error) {
+												return w.repo.DeleteRemoteBranch(br.Name)
+											})
+										},
+									)
+								})
+							}
+						}
+
+						ui.Row().Group().ContextMenu(buildMenu).Style(selectableRowAttrs(indent, isFiltered, bg)...).Children(func() {
+							renderSelectionBar(isFiltered, theme.bar)
+							ui.ButtonBase().Label(br.Name).Tooltip(formatBranchTooltip(br)).Style(s.Grow(1), s.MinWidth(0)).OnClick(func() {
+								w.setGitLogFilter(br.Name)
+							}).Children(func() {
+								ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(5)).Children(func() {
+									ui.Box().Style(s.Width(14), s.Height(14), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+										if br.Current {
+											ui.Box().Style(s.Width(7), s.Height(7), s.Radius(radiusPill), s.Background(pal.addBar))
+										} else {
+											icCol := theme.accent.Alpha(0.75)
+											if isFiltered {
+												icCol = theme.accent
+											}
+											ui.Icon(iconBranch).Style(s.Width(12), s.Height(12), s.TextColor(icCol))
 										}
-										return s.Regular
-									}),
-									s.TextColor(func() s.Color {
-										if isFiltered {
-											return s.Palette.Accent
-										}
-										return s.Palette.Text
-									}))
-								if br.Ahead > 0 || br.Behind > 0 {
-									ab := ""
+									})
+									wt := s.Regular
+									txtCol := s.Palette.Text
+									if br.Current || isFiltered {
+										wt = s.Semibold
+									}
+									if isFiltered {
+										txtCol = theme.accent
+									} else if br.Current {
+										txtCol = pal.inkPrimary
+									}
+									ui.Text(leaf.display).Style(
+										s.FontSize(fontBody), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+										s.FontWeight(wt), s.TextColor(txtCol),
+									)
+									if br.Current {
+										ui.Text(w.t("git.current_badge")).Style(
+											s.FontSize(fontMicro), s.FontWeight(s.Semibold), s.TextColor(pal.addText),
+											s.Background(pal.addBg), s.BorderWidth(1), s.BorderColor(pal.addBar.Alpha(0.3)),
+											s.Padding(0, 5), s.Radius(radiusPill), s.NoShrink(true),
+										)
+									}
 									if br.Ahead > 0 {
-										ab += fmt.Sprintf("↑%d ", br.Ahead)
+										ui.Text(fmt.Sprintf("↑%d", br.Ahead)).Style(
+											s.Font(w.codeFont()), s.FontSize(fontMicro), s.FontWeight(s.Semibold),
+											s.TextColor(pal.addText), s.Background(pal.addBg),
+											s.Padding(0, 4), s.Radius(radiusPill), s.NoShrink(true),
+										)
 									}
 									if br.Behind > 0 {
-										ab += fmt.Sprintf("↓%d", br.Behind)
+										ui.Text(fmt.Sprintf("↓%d", br.Behind)).Style(
+											s.Font(w.codeFont()), s.FontSize(fontMicro), s.FontWeight(s.Semibold),
+											s.TextColor(pal.ref), s.Background(pal.ref.Alpha(0.14)),
+											s.Padding(0, 4), s.Radius(radiusPill), s.NoShrink(true),
+										)
 									}
-									ui.Text(strings.TrimSpace(ab)).Style(s.Font(w.codeFont()), s.FontSize(fontMicro), s.TextColor(pal.ref), s.NoShrink(true))
-								}
-								ui.Text(br.Hash).Style(s.Font(w.codeFont()), s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-							})
-						})
-
-						ui.ButtonBase().Label(w.t("git.branch_actions")).Tooltip(w.t("git.branch_actions")).
-							Style(s.Padding(2, 4), s.Radius(radiusSm), s.NoShrink(true), s.Hover(s.Background(pal.hover))).
-							Children(func() {
-								ui.Icon(iconMore).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.TextMuted))
-							}).
-							Menu(func(m *ui.Menu) {
-								if !br.Current {
-									m.Item(w.tPeek("git.checkout")).OnClick(func() {
-										w.checkoutBranchSafe(br.Name, br.Remote)
-									})
-									m.Item(w.tPeek("git.compare_diff")).OnClick(func() {
-										w.setSource(source{kind: sourceBranch, ref: br.Name})
-									})
-								}
-								m.Item(w.tPeek("git.new_branch_from")).OnClick(func() {
-									w.newBranchName.Set("")
-									w.newBranchBase.Set(br.Name)
-									w.newBranchOpen.Set(true)
 								})
-								if !br.Current {
-									m.Separator()
-									m.Item(w.tPeek("git.merge") + "…").OnClick(func() {
-										w.askGitConfirm(
-											w.tPeek("git.merge"),
-											w.tf("git.confirm_merge", br.Name, w.branchSig.Peek()),
-											func() {
-												w.runGitAction(w.tf("git.notice_merged", br.Name), func() (string, error) {
-													return w.repo.MergeBranch(br.Name)
-												})
-											},
+							})
+							renderMoreBtn(w.t("git.branch_actions"), isFiltered, buildMenu)
+						})
+					}
+
+					var renderBranchNode func(node *branchTreeNode, depth int, theme refSectionTheme)
+					renderBranchNode = func(node *branchTreeNode, depth int, theme refSectionTheme) {
+						for _, leaf := range node.branches {
+							renderBranchLeaf(leaf, depth, theme)
+						}
+						for _, dir := range node.dirs {
+							d := dir
+							expanded := q != "" || !w.gitClosedRefDirs[d.key]
+							indent := float32(depth) * 10
+							if d.isRemoteHost {
+								ui.ButtonBase().Label(d.name).Style(
+									s.Width(s.Fill),
+									s.Margin(2, 0, 1, 0),
+									s.Padding(4, 6, 4, 4+indent),
+									s.Radius(radiusSm),
+									s.Background(pal.violet.Alpha(0.06)),
+									s.Hover(s.Background(pal.violet.Alpha(0.12))),
+								).OnClick(func() {
+									w.gitClosedRefDirs[d.key] = !w.gitClosedRefDirs[d.key]
+									w.gitRefDirsTick.Update(func(n int) int { return n + 1 })
+								}).Children(func() {
+									ui.Row().Style(s.Width(s.Fill), s.Justify(s.Start), s.Align(s.Center), s.Gap(5)).Children(func() {
+										chev := iconChevronRight
+										if expanded {
+											chev = iconChevronDown
+										}
+										ui.Icon(chev).Style(s.Width(10), s.Height(10), s.TextColor(pal.violet.Alpha(0.75)), s.NoShrink(true))
+										ui.Icon(iconGlobe).Style(s.Width(12), s.Height(12), s.TextColor(pal.violet), s.NoShrink(true))
+										ui.Text(d.name).Style(s.FontSize(fontBody), s.FontWeight(s.Semibold), s.TextColor(pal.inkPrimary), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+										ui.Text(fmt.Sprintf("%d", d.count)).Style(
+											s.Font(w.codeFont()), s.FontSize(fontMicro), s.FontWeight(s.Semibold),
+											s.TextColor(pal.violet), s.Padding(0, 5), s.Radius(radiusPill),
+											s.Background(pal.violet.Alpha(0.12)), s.NoShrink(true),
 										)
 									})
-									m.Item(w.tPeek("git.rebase") + "…").OnClick(func() {
-										w.askGitConfirm(
-											w.tPeek("git.rebase"),
-											w.tf("git.confirm_rebase", w.branchSig.Peek(), br.Name),
-											func() {
-												w.runGitAction(w.tf("git.notice_rebased", br.Name), func() (string, error) {
-													return w.repo.RebaseBranch(br.Name)
-												})
-											},
+								})
+							} else {
+								ui.ButtonBase().Label(d.name).Style(
+									s.Width(s.Fill),
+									s.Padding(3, 6, 3, 4+indent),
+									s.Radius(radiusSm),
+									s.Hover(s.Background(pal.hover)),
+								).OnClick(func() {
+									w.gitClosedRefDirs[d.key] = !w.gitClosedRefDirs[d.key]
+									w.gitRefDirsTick.Update(func(n int) int { return n + 1 })
+								}).Children(func() {
+									ui.Row().Style(s.Width(s.Fill), s.Justify(s.Start), s.Align(s.Center), s.Gap(5)).Children(func() {
+										chev := iconChevronRight
+										fld := iconFolder
+										if expanded {
+											chev = iconChevronDown
+											fld = iconFolderOpen
+										}
+										ui.Icon(chev).Style(s.Width(10), s.Height(10), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+										ui.Icon(fld).Style(s.Width(12), s.Height(12), s.TextColor(theme.accent.Alpha(0.6)), s.NoShrink(true))
+										ui.Text(d.name).Style(s.FontSize(fontBody), s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+										ui.Text(fmt.Sprintf("%d", d.count)).Style(
+											s.Font(w.codeFont()), s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted),
+											s.Padding(0, 4), s.Radius(radiusPill), s.Background(pal.pill), s.NoShrink(true),
 										)
 									})
-								}
-								if !br.Remote {
-									m.Separator()
-									m.Item(w.tPeek("git.rename") + "…").OnClick(func() {
-										w.renameBranchOld.Set(br.Name)
-										w.renameBranchNew.Set(br.Name)
-										w.renameBranchOpen.Set(true)
-									})
-									if !br.Current {
-										m.Item(w.tPeek("git.delete") + "…").OnClick(func() {
-											w.askGitConfirm(
-												w.tPeek("git.delete"),
-												w.tf("git.confirm_delete_branch", br.Name),
-												func() {
-													w.runGitAction(w.tf("git.notice_deleted", br.Name), func() (string, error) {
-														return "", w.repo.DeleteBranch(br.Name, false)
-													})
-												},
-											)
-										})
-										m.Item(w.tPeek("git.force_delete") + "…").OnClick(func() {
-											w.askGitConfirm(
-												w.tPeek("git.force_delete"),
-												w.tf("git.confirm_force_delete_branch", br.Name),
-												func() {
-													w.runGitAction(w.tf("git.notice_force_deleted", br.Name), func() (string, error) {
-														return "", w.repo.DeleteBranch(br.Name, true)
-													})
-												},
-											)
-										})
-									}
+								})
+							}
+							if expanded {
+								renderBranchNode(d, depth+1, theme)
+							}
+						}
+					}
+
+					hasPrevSection := false
+
+					// LOCAL
+					if q == "" || len(local) > 0 {
+						renderSectionHeader(w.t("git.section_local"), len(local), localTheme, w.gitLocalOpen, hasPrevSection, func() {
+							w.newBranchName.Set("")
+							w.newBranchBase.Set(w.branchSig.Peek())
+							w.newBranchOpen.Set(true)
+						}, w.t("git.new_branch"))
+						hasPrevSection = true
+						if w.gitLocalOpen.Get() && len(local) > 0 {
+							renderSectionBody(localTheme, func() {
+								renderBranchNode(buildBranchTree(local, "local"), 0, localTheme)
+							})
+						}
+					}
+
+					// REMOTE
+					if len(remote) > 0 {
+						renderSectionHeader(w.t("git.section_remote"), len(remote), remoteTheme, w.gitRemoteOpen, hasPrevSection, nil, "")
+						hasPrevSection = true
+						if w.gitRemoteOpen.Get() {
+							renderSectionBody(remoteTheme, func() {
+								renderBranchNode(buildBranchTree(remote, "remote"), 0, remoteTheme)
+							})
+						}
+					}
+
+					// TAGS
+					if q == "" || len(filteredTags) > 0 {
+						renderSectionHeader(w.t("git.section_tags"), len(filteredTags), tagTheme, w.gitTagsOpen, hasPrevSection, func() {
+							w.newTagName.Set("")
+							w.newTagRev.Set("HEAD")
+							w.newTagMsg.Set("")
+							w.newTagOpen.Set(true)
+						}, w.t("git.new_tag"))
+						hasPrevSection = true
+						if w.gitTagsOpen.Get() {
+							renderSectionBody(tagTheme, func() {
+								if len(filteredTags) == 0 {
+									ui.Text(w.t("git.no_tags")).Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted), s.Padding(2, 6))
 								} else {
-									m.Separator()
-									m.Item(w.tPeek("git.delete_remote") + "…").OnClick(func() {
-										w.askGitConfirm(
-											w.tPeek("git.delete_remote"),
-											w.tf("git.confirm_delete_remote", br.Name),
-											func() {
-												w.runGitAction(w.tf("git.notice_deleted_remote", br.Name), func() (string, error) {
-													return w.repo.DeleteRemoteBranch(br.Name)
-												})
-											},
-										)
-									})
-								}
-							})
-					})
-				}
-
-				var renderBranchNode func(node *branchTreeNode, depth int)
-				renderBranchNode = func(node *branchTreeNode, depth int) {
-					for _, dir := range node.dirs {
-						d := dir
-						expanded := q != "" || !w.gitClosedRefDirs[d.key]
-						indent := float32(depth) * 14
-						ui.ButtonBase().Label(d.name).Style(
-							s.Width(s.Fill),
-							s.Padding(4, 8, 4, 10+indent),
-							s.Radius(radiusSm),
-							s.Hover(s.Background(pal.hover)),
-						).OnClick(func() {
-							w.gitClosedRefDirs[d.key] = !w.gitClosedRefDirs[d.key]
-							w.gitRefDirsTick.Update(func(n int) int { return n + 1 })
-						}).Children(func() {
-							ui.Row().Style(s.Width(s.Fill), s.Justify(s.Start), s.Align(s.Center), s.Gap(5)).Children(func() {
-								chev := iconChevronRight
-								fld := iconFolder
-								if expanded {
-									chev = iconChevronDown
-									fld = iconFolderOpen
-								}
-								ui.Icon(chev).Style(s.Width(10), s.Height(10), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-								ui.Icon(fld).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-								ui.Text(d.name).Style(s.FontSize(fontBody), s.FontWeight(s.Medium), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-								ui.Text(fmt.Sprintf("%d", d.count)).Style(s.Font(w.codeFont()), s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-							})
-						})
-						if expanded {
-							renderBranchNode(d, depth+1)
-						}
-					}
-					for _, leaf := range node.branches {
-						renderBranchLeaf(leaf, depth)
-					}
-				}
-
-				// LOCAL (N)
-				renderSectionHeader(w.tf("git.local", len(local)), w.gitLocalOpen, func() {
-					w.newBranchName.Set("")
-					w.newBranchBase.Set(w.branchSig.Peek())
-					w.newBranchOpen.Set(true)
-				}, w.t("git.new_branch"))
-				if w.gitLocalOpen.Get() {
-					renderBranchNode(buildBranchTree(local, "local"), 0)
-				}
-
-				// REMOTE (N)
-				if len(remote) > 0 {
-					renderSectionHeader(w.tf("git.remote", len(remote)), w.gitRemoteOpen, nil, "")
-					if w.gitRemoteOpen.Get() {
-						renderBranchNode(buildBranchTree(remote, "remote"), 0)
-					}
-				}
-
-				// TAGS (N)
-				var filteredTags []git.TagInfo
-				for _, tg := range tags {
-					if q != "" && !strings.Contains(strings.ToLower(tg.Name), q) {
-						continue
-					}
-					filteredTags = append(filteredTags, tg)
-				}
-				renderSectionHeader(w.tf("git.tags_count", len(filteredTags)), w.gitTagsOpen, func() {
-					w.newTagName.Set("")
-					w.newTagRev.Set("HEAD")
-					w.newTagMsg.Set("")
-					w.newTagOpen.Set(true)
-				}, w.t("git.new_tag"))
-				if w.gitTagsOpen.Get() {
-					if len(filteredTags) == 0 {
-						ui.Text(w.t("git.no_tags")).Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted), s.Padding(2, 12))
-					} else {
-						for _, tg := range filteredTags {
-							tItem := tg
-							isTagFiltered := filterRef == tItem.Name
-							ui.Row().Style(s.Width(s.Fill), s.Padding(4, 6, 4, 4), s.Radius(radiusMd), s.Align(s.Center), s.Gap(6),
-								s.Background(func() s.Color {
-									if isTagFiltered {
-										return pal.rowSelected
-									}
-									return s.Transparent
-								}),
-								s.Hover(s.Background(pal.hover))).Children(func() {
-								ui.Box().Style(s.Width(3), s.Height(14), s.Radius(radiusXs), s.NoShrink(true),
-									s.Background(func() s.Color {
+									for _, tg := range filteredTags {
+										tItem := tg
+										isTagFiltered := filterRef == tItem.Name
+										bg := s.Transparent
 										if isTagFiltered {
-											return s.Palette.Accent
+											bg = tagTheme.selBg
 										}
-										return s.Transparent
-									}))
-								ui.ButtonBase().Label(tItem.Name).Style(s.Grow(1), s.MinWidth(0)).OnClick(func() {
-									w.setGitLogFilter(tItem.Name)
-									w.setSource(source{kind: sourceCommit, ref: tItem.Name})
-								}).Children(func() {
-									ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-										ui.Icon(iconTag).Style(s.Width(12), s.Height(12), s.TextColor(pal.ref), s.NoShrink(true))
-										ui.Text(tItem.Name).Style(s.FontSize(fontBody), s.FontWeight(s.Medium), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-										ui.Text(tItem.Hash).Style(s.Font(w.codeFont()), s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-									})
-								})
-								ui.ButtonBase().Label(w.t("git.tag_actions")).Tooltip(w.t("git.tag_actions")).
-									Style(s.Padding(2, 4), s.Radius(radiusSm), s.NoShrink(true), s.Hover(s.Background(pal.hover))).
-									Children(func() {
-										ui.Icon(iconMore).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.TextMuted))
-									}).
-									Menu(func(m *ui.Menu) {
-										m.Item(w.tPeek("git.push_tag")).OnClick(func() {
-											w.runGitAction(w.tf("git.notice_pushed_tag", tItem.Name), func() (string, error) {
-												return w.repo.PushTag(tItem.Name)
+										buildTagMenu := func(m *ui.Menu) {
+											m.Item(w.tPeek("git.push_tag")).OnClick(func() {
+												w.runGitAction(w.tf("git.notice_pushed_tag", tItem.Name), func() (string, error) {
+													return w.repo.PushTag(tItem.Name)
+												})
 											})
-										})
-										m.Item(w.tPeek("git.copy_name")).OnClick(func() {
-											if c := ui.Current(); c != nil {
-												c.WriteClipboard(tItem.Name)
-												c.Toast(w.tf("git.notice_copied", tItem.Name))
-											}
-										})
-										m.Separator()
-										m.Item(w.tPeek("git.delete") + "…").OnClick(func() {
-											w.askGitConfirm(
-												w.tPeek("git.delete"),
-												w.tf("git.confirm_delete_tag", tItem.Name),
-												func() {
-													w.runGitAction(w.tf("git.notice_deleted_tag", tItem.Name), func() (string, error) {
-														return "", w.repo.DeleteTag(tItem.Name)
-													})
-												},
-											)
-										})
-									})
-							})
-						}
-					}
-				}
-
-				// STASHES (N)
-				var filteredStashes []git.StashEntry
-				for _, st := range stashes {
-					if q != "" && !strings.Contains(strings.ToLower(st.Ref+" "+st.Message), q) {
-						continue
-					}
-					filteredStashes = append(filteredStashes, st)
-				}
-				renderSectionHeader(w.tf("git.stashes_count", len(filteredStashes)), w.gitStashesOpen, func() {
-					w.stashMsg.Set("")
-					w.stashSaveOpen.Set(true)
-				}, w.t("git.stash_save"))
-				if w.gitStashesOpen.Get() {
-					if len(filteredStashes) == 0 {
-						ui.Text(w.t("git.no_stashes")).Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted), s.Padding(2, 12))
-					} else {
-						src := w.sourceSig.Get()
-						for _, st := range filteredStashes {
-							entry := st
-							isStashSel := src.kind == sourceStash && src.ref == entry.Ref
-							ui.Row().Style(s.Width(s.Fill), s.Padding(4, 6, 4, 4), s.Radius(radiusMd), s.Align(s.Center), s.Gap(6),
-								s.Background(func() s.Color {
-									if isStashSel {
-										return pal.rowSelected
-									}
-									return s.Transparent
-								}),
-								s.Hover(s.Background(pal.hover))).Children(func() {
-								ui.Box().Style(s.Width(3), s.Height(14), s.Radius(radiusXs), s.NoShrink(true),
-									s.Background(func() s.Color {
-										if isStashSel {
-											return s.Palette.Accent
+											m.Item(w.tPeek("git.copy_name")).OnClick(func() {
+												if c := ui.Current(); c != nil {
+													c.WriteClipboard(tItem.Name)
+													c.Toast(w.tf("git.notice_copied", tItem.Name))
+												}
+											})
+											m.Separator()
+											m.Item(w.tPeek("git.delete_local_tag") + "…").Danger().OnClick(func() {
+												w.askGitConfirm(
+													w.tPeek("git.delete_local_tag"),
+													w.tf("git.confirm_delete_tag", tItem.Name),
+													func() {
+														w.runGitAction(w.tf("git.notice_deleted_tag", tItem.Name), func() (string, error) {
+															return "", w.repo.DeleteTag(tItem.Name)
+														})
+													},
+												)
+											})
 										}
-										return s.Transparent
-									}))
-								ui.ButtonBase().Label(entry.Message).Style(s.Grow(1), s.MinWidth(0)).OnClick(func() {
-									w.setSource(source{kind: sourceStash, ref: entry.Ref})
-								}).Children(func() {
-									ui.Column().Style(s.Width(s.Fill), s.Gap(1)).Children(func() {
-										ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Align(s.Center)).Children(func() {
-											ui.Icon(iconStash).Style(s.Width(12), s.Height(12), s.TextColor(pal.ref), s.NoShrink(true))
-											ui.Text(entry.Ref).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.TextColor(pal.ref), s.NoShrink(true))
-											if entry.Branch != "" {
-												ui.Text(entry.Branch).Style(s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-											}
-										})
-										ui.Text(entry.Message).Style(s.FontSize(fontSmall), s.SingleLine(true))
-									})
-								})
-								ui.ButtonBase().Label(w.t("git.stashes")).Tooltip(w.t("git.stashes")).
-									Style(s.Padding(2, 4), s.Radius(radiusSm), s.NoShrink(true), s.Hover(s.Background(pal.hover))).
-									Children(func() {
-										ui.Icon(iconMore).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.TextMuted))
-									}).
-									Menu(func(m *ui.Menu) {
-										m.Item(w.tPeek("git.apply")).OnClick(func() {
-											w.runGitAction(w.tf("git.notice_applied", entry.Ref), func() (string, error) {
-												return "", w.repo.StashApply(entry.Ref)
-											})
-										})
-										m.Item(w.tPeek("git.pop")).OnClick(func() {
-											if w.source.kind == sourceStash {
-												w.setSource(source{kind: sourceWorkingTree})
-											}
-											w.runGitAction(w.tf("git.notice_popped", entry.Ref), func() (string, error) {
-												return "", w.repo.StashPop(entry.Ref)
-											})
-										})
-										m.Separator()
-										m.Item(w.tPeek("git.drop") + "…").OnClick(func() {
-											w.askGitConfirm(
-												w.tPeek("git.drop"),
-												w.tf("git.confirm_drop_stash", entry.Ref),
-												func() {
-													if w.source.kind == sourceStash {
-														w.setSource(source{kind: sourceWorkingTree})
+										ui.Row().Group().ContextMenu(buildTagMenu).Style(selectableRowAttrs(0, isTagFiltered, bg)...).Children(func() {
+											renderSelectionBar(isTagFiltered, tagTheme.bar)
+											ui.ButtonBase().Label(tItem.Name).Tooltip(formatTagTooltip(tItem)).Style(s.Grow(1), s.MinWidth(0)).OnClick(func() {
+												w.setGitLogFilter(tItem.Name)
+												w.setSource(source{kind: sourceCommit, ref: tItem.Name})
+											}).Children(func() {
+												ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Align(s.Center)).Children(func() {
+													ui.Icon(iconTag).Style(s.Width(12), s.Height(12), s.TextColor(tagTheme.accent), s.NoShrink(true))
+													txtCol := s.Palette.Text
+													wt := s.Medium
+													if isTagFiltered {
+														txtCol = tagTheme.accent
+														wt = s.Semibold
 													}
-													w.runGitAction(w.tf("git.notice_dropped", entry.Ref), func() (string, error) {
-														return "", w.repo.StashDrop(entry.Ref)
-													})
-												},
-											)
+													ui.Text(tItem.Name).Style(s.FontSize(fontBody), s.FontWeight(wt), s.TextColor(txtCol), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+												})
+											})
+											renderMoreBtn(w.t("git.tag_actions"), isTagFiltered, buildTagMenu)
 										})
-									})
+									}
+								}
 							})
 						}
 					}
-				}
+
+					// STASHES
+					if q == "" || len(filteredStashes) > 0 {
+						renderSectionHeader(w.t("git.section_stashes"), len(filteredStashes), stashTheme, w.gitStashesOpen, hasPrevSection, func() {
+							w.stashMsg.Set("")
+							w.stashSaveOpen.Set(true)
+						}, w.t("git.stash_save"))
+						if w.gitStashesOpen.Get() {
+							renderSectionBody(stashTheme, func() {
+								if len(filteredStashes) == 0 {
+									ui.Text(w.t("git.no_stashes")).Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted), s.Padding(2, 6))
+								} else {
+									src := w.sourceSig.Get()
+									for _, st := range filteredStashes {
+										entry := st
+										isStashSel := src.kind == sourceStash && src.ref == entry.Ref
+										bg := s.Transparent
+										if isStashSel {
+											bg = stashTheme.selBg
+										}
+										buildStashMenu := func(m *ui.Menu) {
+											m.Item(w.tPeek("git.apply")).OnClick(func() {
+												w.runGitAction(w.tf("git.notice_applied", entry.Ref), func() (string, error) {
+													return "", w.repo.StashApply(entry.Ref)
+												})
+											})
+											m.Item(w.tPeek("git.pop")).OnClick(func() {
+												if w.source.kind == sourceStash {
+													w.setSource(source{kind: sourceWorkingTree})
+												}
+												w.runGitAction(w.tf("git.notice_popped", entry.Ref), func() (string, error) {
+													return "", w.repo.StashPop(entry.Ref)
+												})
+											})
+											m.Separator()
+											m.Item(w.tPeek("git.drop") + "…").Danger().OnClick(func() {
+												w.askGitConfirm(
+													w.tPeek("git.drop"),
+													w.tf("git.confirm_drop_stash", entry.Ref),
+													func() {
+														if w.source.kind == sourceStash {
+															w.setSource(source{kind: sourceWorkingTree})
+														}
+														w.runGitAction(w.tf("git.notice_dropped", entry.Ref), func() (string, error) {
+															return "", w.repo.StashDrop(entry.Ref)
+														})
+													},
+												)
+											})
+										}
+										ui.Row().Group().ContextMenu(buildStashMenu).Style(selectableRowAttrs(0, isStashSel, bg)...).Children(func() {
+											renderSelectionBar(isStashSel, stashTheme.bar)
+											ui.ButtonBase().Label(entry.Message).Style(s.Grow(1), s.MinWidth(0)).OnClick(func() {
+												w.setSource(source{kind: sourceStash, ref: entry.Ref})
+											}).Children(func() {
+												ui.Column().Style(s.Width(s.Fill), s.Gap(1)).Children(func() {
+													ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Align(s.Center)).Children(func() {
+														ui.Icon(iconStash).Style(s.Width(12), s.Height(12), s.TextColor(stashTheme.accent), s.NoShrink(true))
+														ui.Text(entry.Ref).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.TextColor(stashTheme.accent), s.NoShrink(true))
+														if entry.Branch != "" {
+															ui.Text(entry.Branch).Style(s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+														}
+													})
+													ui.Text(entry.Message).Style(s.FontSize(fontSmall), s.SingleLine(true))
+												})
+											})
+											renderMoreBtn(w.t("git.stashes"), isStashSel, buildStashMenu)
+										})
+									}
+								}
+							})
+						}
+					}
+				})
 			})
-		})
 		})
 		w.backToTopButton(pal, w.gitRefsScroll, true)
 	})
@@ -858,7 +1198,7 @@ func (w *window) stashBanner(pal *palette, ref string) {
 			ui.Text(title).Style(s.FontSize(fontSubhead), s.FontWeight(s.Bold), s.SingleLine(true))
 			meta := ref
 			if found != nil && found.Branch != "" {
-				meta += " · on " + found.Branch
+				meta += " · " + found.Branch
 			}
 			ui.Text(meta).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted))
 		})
@@ -892,10 +1232,11 @@ func (w *window) stashBanner(pal *palette, ref string) {
 }
 
 func (w *window) branchCompareBanner(pal *palette, ref string) {
-	var isRemote bool
-	for _, b := range w.gitBranchesSig.Get() {
+	branches := w.gitBranchesSig.Get()
+	matched := git.BranchInfo{Name: ref}
+	for _, b := range branches {
 		if b.Name == ref {
-			isRemote = b.Remote
+			matched = b
 			break
 		}
 	}
@@ -903,17 +1244,26 @@ func (w *window) branchCompareBanner(pal *palette, ref string) {
 	if cur == "" {
 		cur = "HEAD"
 	}
+	bannerIc := iconBranch
+	bannerCol := pal.addText
+	if matched.Remote {
+		bannerIc = iconCloud
+		bannerCol = pal.violet
+	}
+	checkoutPlan := resolveBranchCheckout(matched, branches)
 	ui.Row().Style(s.Padding(12, 16), s.Radius(radiusLg), s.Gap(10), s.Align(s.Center),
 		s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
-		ui.Icon(iconBranch).Style(s.Width(18), s.Height(18), s.TextColor(s.Palette.Accent), s.NoShrink(true))
+		ui.Icon(bannerIc).Style(s.Width(18), s.Height(18), s.TextColor(bannerCol), s.NoShrink(true))
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 			ui.Text(w.tf("git.comparing_branch", cur, ref)).Style(s.FontSize(fontSubhead), s.FontWeight(s.Bold), s.SingleLine(true))
 			ui.Text(ref).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 		})
-		if ref != cur {
-			ui.PrimaryButton(w.t("git.checkout")).OnClick(func() {
-				w.checkoutBranchSafe(ref, isRemote)
+		if checkoutPlan.kind != checkoutNone {
+			ui.PrimaryButton(w.checkoutActionLabel(checkoutPlan, false)).OnClick(func() {
+				w.checkoutBranchSafe(matched.Name, matched.Remote)
 			})
+		}
+		if ref != cur {
 			ui.Button(w.t("git.merge") + "…").OnClick(func() {
 				w.askGitConfirm(
 					w.t("git.merge"),
@@ -1001,15 +1351,15 @@ func (w *window) conflictBanner(pal *palette) {
 				s.BorderColor(pal.delText.Alpha(0.35)),
 			).Children(func() {
 				ui.Icon(iconAlert).Style(s.Width(15), s.Height(15), s.TextColor(pal.delText))
-				ui.Text(strings.ToUpper(st.State) + " IN PROGRESS").Style(s.FontSize(fontBody), s.FontWeight(s.Bold), s.TextColor(pal.delText))
+				ui.Text(w.tf("git.state_in_progress", strings.ToUpper(st.State))).Style(s.FontSize(fontBody), s.FontWeight(s.Bold), s.TextColor(pal.delText))
 				ui.Text(w.t("git.conflict_hint")).Style(s.FontSize(fontBody), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.SingleLine(true))
 				ui.PrimaryButton(w.t("git.continue")).OnClick(func() {
-					w.runGitAction("Continued "+st.State, func() (string, error) {
+					w.runGitAction(w.tfPeek("git.notice_continued", st.State), func() (string, error) {
 						return w.repo.ContinueOperation()
 					})
 				})
 				ui.Button(w.t("git.abort")).OnClick(func() {
-					w.runGitAction("Aborted "+st.State, func() (string, error) {
+					w.runGitAction(w.tfPeek("git.notice_aborted", st.State), func() (string, error) {
 						return "", w.repo.AbortOperation()
 					})
 				})
@@ -1123,7 +1473,7 @@ func (w *window) gitDialogs() {
 					ui.Button(w.t("git.force_with_lease")).OnClick(func() {
 						w.branchPopOpen.Set(false)
 						w.askGitConfirm(w.tPeek("git.force_push_title"), w.tPeek("git.force_push_msg"), func() {
-							w.runGitAction("Force pushed", func() (string, error) {
+							w.runGitAction(w.tPeek("git.notice_force_pushed"), func() (string, error) {
 								ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 								defer cancel()
 								return w.repo.Push(ctx, true)
@@ -1216,7 +1566,7 @@ func (w *window) gitDialogs() {
 					newN := strings.TrimSpace(w.renameBranchNew.Peek())
 					w.renameBranchOpen.Set(false)
 					if newN != "" && newN != oldN {
-						w.runGitAction("Renamed "+oldN+" → "+newN, func() (string, error) {
+						w.runGitAction(w.tfPeek("git.notice_renamed", oldN, newN), func() (string, error) {
 							return "", w.repo.RenameBranch(oldN, newN)
 						})
 					}
@@ -1239,7 +1589,7 @@ func (w *window) gitDialogs() {
 					msg := w.stashMsg.Peek()
 					inc := w.stashUntracked.Peek()
 					w.stashSaveOpen.Set(false)
-					w.runGitAction("Saved stash", func() (string, error) {
+					w.runGitAction(w.tPeek("git.notice_stashed"), func() (string, error) {
 						return "", w.repo.StashSave(msg, inc)
 					})
 				})
