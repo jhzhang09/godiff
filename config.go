@@ -294,31 +294,54 @@ func (s *Settings) normalize() {
 
 // GitlabTokenForHost returns the configured token for host, falling back to
 // the legacy GitlabToken only for gitlab.com.
+// OwnModelFor returns the model explicitly configured for the named agent
+// without falling back to the shared legacy AIModel.
+func (s Settings) OwnModelFor(agent string) string {
+	switch agent {
+	case "claude":
+		return s.ClaudeModel
+	case "codex":
+		return s.CodexModel
+	case "opencode":
+		return s.OpenCodeModel
+	case "pi":
+		return s.PiModel
+	case "agy":
+		return s.AgyModel
+	default:
+		return s.AIModel
+	}
+}
+
 // ModelFor is the model chosen for the named agent: its own choice
 // when it has one, else the shared AIModel (the automatically chosen
 // agent's model, and the legacy fallback).
 func (s Settings) ModelFor(agent string) string {
-	var own string
-	switch agent {
-	case "claude":
-		own = s.ClaudeModel
-	case "codex":
-		own = s.CodexModel
-	case "opencode":
-		own = s.OpenCodeModel
-	case "pi":
-		own = s.PiModel
-	case "agy":
-		own = s.AgyModel
-	}
-	if own != "" {
+	if own := s.OwnModelFor(agent); own != "" {
 		return own
 	}
 	return s.AIModel
 }
 
+// SwitchAgent changes the selected AI agent and ensures any legacy shared
+// AIModel does not bleed into the newly chosen agent.
+func (s *Settings) SwitchAgent(name string) {
+	if s.AIAgent == name {
+		return
+	}
+	if s.AIModel != "" {
+		if s.AIAgent != "" && s.OwnModelFor(s.AIAgent) == "" {
+			s.SetModelFor(s.AIAgent, s.AIModel)
+		}
+		s.AIModel = ""
+	}
+	s.AIAgent = name
+}
+
 // SetModelFor records the model chosen for the named agent. The empty
 // agent name is the automatically chosen one, stored in AIModel.
+// Explicitly resetting a named agent to "" also clears legacy AIModel so
+// the agent genuinely returns to its default model.
 func (s *Settings) SetModelFor(agent, id string) {
 	id = strings.TrimSpace(id)
 	switch agent {
@@ -334,6 +357,10 @@ func (s *Settings) SetModelFor(agent, id string) {
 		s.AgyModel = id
 	default:
 		s.AIModel = id
+		return
+	}
+	if id == "" {
+		s.AIModel = ""
 	}
 }
 

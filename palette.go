@@ -72,6 +72,7 @@ func (w *window) palette() {
 			{ID: "git-stash", Title: "Git: " + w.t("git.stash_save"), Disabled: w.repo == nil},
 			{ID: "ai-review", Title: w.t("menu.review_ai"), Detail: w.agentHint(), Shortcut: sc("ai-review")},
 			{ID: "ai-walkthrough", Title: w.t("menu.ai_walkthrough"), Shortcut: sc("ai-walkthrough")},
+			{ID: "ask-ai-diff", Title: w.t("ask.whole_diff"), Detail: w.agentHint(), Disabled: len(w.filesSig.Get()) == 0},
 			{ID: "export-html", Title: w.t("menu.export_html")},
 			{ID: "install-skill", Title: w.t("palette.install_skill")},
 			{ID: "group-kind", Title: w.t("palette.group_kind")},
@@ -81,6 +82,7 @@ func (w *window) palette() {
 			{ID: "worktree", Title: w.t("palette.worktree"), Disabled: w.repo == nil},
 			{ID: "commit", Title: w.t("menu.commit"), Shortcut: sc("commit"), Disabled: src.kind != sourceWorkingTree},
 			{ID: "copy-comments", Title: w.t("menu.copy_comments"), Shortcut: sc("copy-comments"), Disabled: len(w.commentsSig.Get()) == 0},
+			{ID: "fix-comments", Title: w.t("comment.fix_all"), Detail: w.agentHint(), Disabled: len(w.commentsSig.Get()) == 0 || src.kind != sourceWorkingTree || w.repo == nil},
 			{ID: "submit-review", Title: w.t("pr.submit_review"), Disabled: src.kind != sourcePull && src.kind != sourceMergeRequest},
 			{ID: "open-editor", Title: w.t("menu.open_in_editor"), Detail: selected, Shortcut: sc("open-editor")},
 			{ID: "toggle-sidebar", Title: w.t("menu.toggle_sidebar"), Shortcut: sc("toggle-sidebar")},
@@ -210,8 +212,12 @@ func (w *window) palette() {
 			if w.source.kind == sourceWorkingTree && !w.commitOpen.Peek() {
 				w.toggleCommit()
 			}
+		case "ask-ai-diff":
+			w.openAskAIScope()
 		case "copy-comments":
 			w.copyComments()
+		case "fix-comments":
+			w.fixCommentsWithAI(w.comments, w.tfPeek("comment.fix_all_label", w.pendingComments()))
 		case "submit-review":
 			w.openSubmit()
 		case "open-editor":

@@ -34,6 +34,11 @@ func (w *window) loadUser() {
 		if err == nil && u.Login != "" {
 			w.postUI(func() { w.viewer = u })
 		}
+	} else if w.gl.ok() {
+		u, err := glClient(w.gl.repo.Host).Viewer(context.Background())
+		if err == nil && u != "" {
+			w.postUI(func() { w.viewer = github.User{Login: u} })
+		}
 	}
 }
 
@@ -42,6 +47,10 @@ func (w *window) loadPulls() {
 		return
 	}
 	w.pullsLoading = true
+	filterTab := 0
+	if w.pullsFilterTab != nil {
+		filterTab = w.pullsFilterTab.Peek()
+	}
 	w.pullTick.Update(func(n int) int { return n + 1 })
 	go func() {
 		ctx := context.Background()
@@ -49,9 +58,17 @@ func (w *window) loadPulls() {
 		var glList []gitlab.Summary
 		var err error
 		if w.gh.ok() {
-			ghList, err = ghClient().OpenPulls(ctx, w.gh.repo)
+			state := "open"
+			if filterTab == 3 {
+				state = "closed"
+			}
+			ghList, err = ghClient().Pulls(ctx, w.gh.repo, state)
 		} else if w.gl.ok() {
-			glList, err = glClient(w.gl.repo.Host).OpenMergeRequests(ctx, w.gl.repo)
+			state := "opened"
+			if filterTab == 3 {
+				state = "closed"
+			}
+			glList, err = glClient(w.gl.repo.Host).MergeRequests(ctx, w.gl.repo, state)
 		}
 		w.postWork(func() {
 			w.pullsLoading = false
@@ -70,6 +87,10 @@ func (w *window) pullsTab(pal *palette) {
 	ui.Dynamic(func() {
 		_ = w.pullTick.Get()
 		q := strings.ToLower(strings.TrimSpace(w.pullsFilter.Get()))
+		filterTab := 0
+		if w.pullsFilterTab != nil {
+			filterTab = w.pullsFilterTab.Get()
+		}
 		if !w.pullsLoaded && !w.pullsLoading && (w.gh.ok() || w.gl.ok()) {
 			w.loadPulls()
 		}
@@ -84,11 +105,31 @@ func (w *window) pullsTab(pal *palette) {
 			if w.pullsLoading {
 				ui.Spinner().Style(s.Width(12), s.Height(12))
 			}
+			if (w.gh.ok() || w.gl.ok()) && w.repo != nil {
+				roostCircleIconButton(pal, iconPlus, w.t("pr.create")).OnClick(w.openCreatePRDialog)
+			}
 			roostCircleIconButton(pal, iconRefresh, "Refresh").OnClick(w.loadPulls)
 		})
 
-		ui.Box().Style(s.Padding(0, 10, 8)).Children(func() {
+		ui.Column().Style(s.Padding(0, 10, 8), s.Gap(6)).Children(func() {
 			ui.TextInput(w.pullsFilter).Placeholder(func() string { return w.t("sidebar.filter_pulls") }).Style(s.Width(s.Fill))
+			if w.gh.ok() || w.gl.ok() {
+				prevTab := filterTab
+				ui.Segmented(w.pullsFilterTab,
+					w.t("pr.filter_open"),
+					w.t("pr.filter_mine"),
+					w.t("pr.filter_draft"),
+					w.t("pr.filter_closed"),
+				).OnChange(func() {
+					next := w.pullsFilterTab.Peek()
+					if (prevTab == 3) != (next == 3) {
+						w.pullsLoaded = false
+						w.loadPulls()
+					} else {
+						w.pullTick.Update(func(n int) int { return n + 1 })
+					}
+				})
+			}
 		})
 
 		if !w.gh.ok() && !w.gl.ok() {
@@ -104,10 +145,18 @@ func (w *window) pullsTab(pal *palette) {
 			return
 		}
 
+		viewer := strings.ToLower(strings.TrimSpace(w.viewer.Login))
+
 		// GitHub PRs
 		if w.gh.ok() {
 			var items []github.Summary
 			for _, p := range w.pulls {
+				if filterTab == 1 && viewer != "" && !strings.EqualFold(p.Author.Login, viewer) {
+					continue
+				}
+				if filterTab == 2 && !p.Draft {
+					continue
+				}
 				if q == "" || strings.Contains(strings.ToLower(p.Title), q) || strings.Contains(strings.ToLower(p.Author.Login), q) {
 					items = append(items, p)
 				}
@@ -115,51 +164,55 @@ func (w *window) pullsTab(pal *palette) {
 			sel := w.pullSelSig
 			ui.Box().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 				ui.List(items, func(p github.Summary) int { return p.Number }, func(p github.Summary, lr ui.ListRow) {
-				barCol := pal.addBar
-				if p.Draft {
-					barCol = pal.muted
-				}
-				ui.Row().Style(s.Padding(7, 10, 7, 8), s.Gap(8), s.Radius(radiusMd), s.Align(s.Stretch),
-					s.Background(func() s.Color {
-						if lr.Selected() {
-							return pal.rowSelected
-						}
-						return s.Transparent
-					}),
-					s.Hover(s.Background(pal.hover))).OnClick(func() {
-					w.commitOpen.Set(false)
-					w.setSource(pullSource(w.gh.repo, p.Number))
-				}).Children(func() {
-					roostAccentBar(barCol)
-					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
-						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-							ic, col := iconPull, pal.addBar
-							if p.Draft {
-								ic, col = iconPullDraft, pal.muted
+					barCol := pal.addBar
+					if p.Merged {
+						barCol = pal.merged
+					} else if p.State == "closed" {
+						barCol = pal.delBar
+					} else if p.Draft {
+						barCol = pal.muted
+					}
+					ui.Row().Style(s.Padding(7, 10, 7, 8), s.Gap(8), s.Radius(radiusMd), s.Align(s.Stretch),
+						s.Background(func() s.Color {
+							if lr.Selected() {
+								return pal.rowSelected
 							}
-							ui.Icon(ic).Style(s.Width(13), s.Height(13), s.TextColor(col), s.NoShrink(true))
-							ui.Text(p.Title).Style(s.FontSize(fontBody), s.FontWeight(s.Semibold), s.SingleLine(true), s.MinWidth(0), s.Shrink(1), s.Grow(1))
-						})
-						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-							ui.Textf("#%d", p.Number).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(pal.ref))
-							ui.Text(p.Author.Login).Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.MinWidth(0), s.Shrink(1), s.SingleLine(true))
-							if !p.UpdatedAt.IsZero() {
-								ui.Text(func() string { return w.formatRelativeTime(p.UpdatedAt) }).Style(s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted))
-							}
-							switch p.ReviewDecision {
-							case "approved":
-								ui.Text("✓").Style(s.FontSize(fontSmall), s.FontWeight(s.Bold), s.TextColor(pal.addBar))
-							case "changes_requested":
-								ui.Text("!").Style(s.FontSize(fontSmall), s.FontWeight(s.Bold), s.TextColor(pal.delBar))
-							}
-							if p.Checks != "" {
-								dotCol := map[string]s.Color{"success": pal.addBar, "failure": pal.delBar, "pending": pal.ref}[p.Checks]
-								ui.Box().Style(s.Width(7), s.Height(7), s.Radius(radiusXs), s.Background(dotCol)).Tooltip(func() string { return w.tf("pr.checks_tooltip", p.Checks) })
-							}
+							return s.Transparent
+						}),
+						s.Hover(s.Background(pal.hover))).OnClick(func() {
+						w.commitOpen.Set(false)
+						w.setSource(pullSource(w.gh.repo, p.Number))
+					}).Children(func() {
+						roostAccentBar(barCol)
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+							ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+								ic, col := iconPull, barCol
+								if p.Draft {
+									ic = iconPullDraft
+								}
+								ui.Icon(ic).Style(s.Width(13), s.Height(13), s.TextColor(col), s.NoShrink(true))
+								ui.Text(p.Title).Style(s.FontSize(fontBody), s.FontWeight(s.Semibold), s.SingleLine(true), s.MinWidth(0), s.Shrink(1), s.Grow(1))
+							})
+							ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+								ui.Textf("#%d", p.Number).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(pal.ref))
+								ui.Text(p.Author.Login).Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.MinWidth(0), s.Shrink(1), s.SingleLine(true))
+								if !p.UpdatedAt.IsZero() {
+									ui.Text(func() string { return w.formatRelativeTime(p.UpdatedAt) }).Style(s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted))
+								}
+								switch p.ReviewDecision {
+								case "approved":
+									ui.Text("✓").Style(s.FontSize(fontSmall), s.FontWeight(s.Bold), s.TextColor(pal.addBar))
+								case "changes_requested":
+									ui.Text("!").Style(s.FontSize(fontSmall), s.FontWeight(s.Bold), s.TextColor(pal.delBar))
+								}
+								if p.Checks != "" {
+									dotCol := map[string]s.Color{"success": pal.addBar, "failure": pal.delBar, "pending": pal.ref}[p.Checks]
+									ui.Box().Style(s.Width(7), s.Height(7), s.Radius(radiusXs), s.Background(dotCol)).Tooltip(func() string { return w.tf("pr.checks_tooltip", p.Checks) })
+								}
+							})
 						})
 					})
-				})
-			}).Select(sel).Label(func() string { return w.t("pr.list_label") }).Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 10, 0, 6)).TrackScroll(w.pullsListScroll)
+				}).Select(sel).Label(func() string { return w.t("pr.list_label") }).Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 10, 0, 6)).TrackScroll(w.pullsListScroll)
 				w.backToTopButton(pal, w.pullsListScroll, true)
 			})
 			return
@@ -169,6 +222,12 @@ func (w *window) pullsTab(pal *palette) {
 		if w.gl.ok() {
 			var items []gitlab.Summary
 			for _, m := range w.mrs {
+				if filterTab == 1 && viewer != "" && !strings.EqualFold(m.Author.Username, viewer) {
+					continue
+				}
+				if filterTab == 2 && !m.Draft {
+					continue
+				}
 				if q == "" || strings.Contains(strings.ToLower(m.Title), q) || strings.Contains(strings.ToLower(m.Author.Username), q) {
 					items = append(items, m)
 				}
@@ -176,30 +235,38 @@ func (w *window) pullsTab(pal *palette) {
 			sel := w.mrSelSig
 			ui.Box().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 				ui.List(items, func(m gitlab.Summary) int { return m.IID }, func(m gitlab.Summary, lr ui.ListRow) {
-				ui.Row().Style(s.Padding(7, 10, 7, 8), s.Gap(8), s.Radius(radiusMd), s.Align(s.Stretch),
-					s.Background(func() s.Color {
-						if lr.Selected() {
-							return pal.rowSelected
-						}
-						return s.Transparent
-					}),
-					s.Hover(s.Background(pal.hover))).OnClick(func() {
-					w.commitOpen.Set(false)
-					w.setSource(mrSource(w.gl.repo, m.IID))
-				}).Children(func() {
-					roostAccentBar(pal.addBar)
-					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
-						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-							ui.Icon(iconMerge).Style(s.Width(13), s.Height(13), s.TextColor(pal.addBar), s.NoShrink(true))
-							ui.Text(m.Title).Style(s.FontSize(fontBody), s.FontWeight(s.Semibold), s.SingleLine(true), s.MinWidth(0), s.Shrink(1), s.Grow(1))
-						})
-						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-							ui.Textf("!%d", m.IID).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(pal.ref))
-							ui.Text(m.Author.Username).Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.MinWidth(0), s.Shrink(1), s.SingleLine(true))
+					barCol := pal.addBar
+					if m.State == "merged" {
+						barCol = pal.merged
+					} else if m.State == "closed" {
+						barCol = pal.delBar
+					} else if m.Draft {
+						barCol = pal.muted
+					}
+					ui.Row().Style(s.Padding(7, 10, 7, 8), s.Gap(8), s.Radius(radiusMd), s.Align(s.Stretch),
+						s.Background(func() s.Color {
+							if lr.Selected() {
+								return pal.rowSelected
+							}
+							return s.Transparent
+						}),
+						s.Hover(s.Background(pal.hover))).OnClick(func() {
+						w.commitOpen.Set(false)
+						w.setSource(mrSource(w.gl.repo, m.IID))
+					}).Children(func() {
+						roostAccentBar(barCol)
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+							ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+								ui.Icon(iconMerge).Style(s.Width(13), s.Height(13), s.TextColor(barCol), s.NoShrink(true))
+								ui.Text(m.Title).Style(s.FontSize(fontBody), s.FontWeight(s.Semibold), s.SingleLine(true), s.MinWidth(0), s.Shrink(1), s.Grow(1))
+							})
+							ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+								ui.Textf("!%d", m.IID).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.TextColor(pal.ref))
+								ui.Text(m.Author.Username).Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.MinWidth(0), s.Shrink(1), s.SingleLine(true))
+							})
 						})
 					})
-				})
-			}).Select(sel).Label(func() string { return w.t("mr.list_label") }).Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 10, 0, 6)).TrackScroll(w.pullsListScroll)
+				}).Select(sel).Label(func() string { return w.t("mr.list_label") }).Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 10, 0, 6)).TrackScroll(w.pullsListScroll)
 				w.backToTopButton(pal, w.pullsListScroll, true)
 			})
 		}
@@ -236,6 +303,9 @@ func (w *window) pullHeaderCard() {
 					c.Toast(w.tf("pr.copied_link", m.Number))
 				}
 			})
+			if w.repo != nil {
+				ui.Button(w.t("pr.checkout")).OnClick(w.checkoutPRBranch)
+			}
 			ui.Button(w.t("pr.submit_review")).OnClick(w.openSubmit)
 			if m.State == "open" && !m.Merged {
 				ui.Button(w.t("pr.merge")).OnClick(func() { w.mergePROpen.Set(true) })
@@ -472,10 +542,21 @@ func (w *window) mrHeaderCard() {
 	pal := paletteFor(ui.Current().Theme())
 	ui.Column().Style(s.Padding(14, 16), s.Radius(radiusLg), s.Gap(8),
 		s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
-		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
 			ui.Text(m.meta.Status()).Style(s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.Padding(2, 7), s.Radius(radiusSm),
 				s.Background(pal.viewed.Alpha(0.14)), s.TextColor(pal.viewed))
-			ui.Text(m.meta.Title).Style(s.FontSize(fontHeading), s.FontWeight(s.Bold), s.Grow(1))
+			ui.Text(fmt.Sprintf("%s  !%d", m.meta.Title, m.iid)).Style(s.FontSize(fontHeading), s.FontWeight(s.Bold), s.Grow(1))
+			if m.meta.WebURL != "" {
+				iconButton(iconCopy, "Copy MR link").OnClick(func() {
+					if c := ui.Current(); c != nil {
+						c.WriteClipboard(m.meta.WebURL)
+						c.Toast(w.tf("mr.copied_link", m.iid))
+					}
+				})
+			}
+			if w.repo != nil {
+				ui.Button(w.t("pr.checkout")).OnClick(w.checkoutMRBranch)
+			}
 			ui.PrimaryButton(w.t("pr.approve")).OnClick(func() {
 				go func() {
 					err := glClient(m.repo.Host).Approve(context.Background(), m.repo, m.iid)
@@ -504,6 +585,9 @@ func (w *window) mrHeaderCard() {
 					})
 				}()
 			})
+			if m.meta.State == "opened" {
+				ui.Button(w.t("pr.merge")).OnClick(func() { w.mergeMROpen.Set(true) })
+			}
 			ui.Button(w.t("pr.comment")).OnClick(w.openSubmit)
 			ui.Button("GitLab").OnClick(func() {
 				if m.meta.WebURL != "" {
@@ -528,6 +612,110 @@ func (w *window) mrHeaderCard() {
 				}).Style(s.TextColor(pCol))
 			}
 		})
+		if len(m.jobs) > 0 {
+			jobsOpen := ui.NewSignal(m.jobsOpen)
+			passed, failed, pending := 0, 0, 0
+			for _, j := range m.jobs {
+				switch j.Status {
+				case "success":
+					passed++
+				case "failed", "canceled":
+					failed++
+				default:
+					pending++
+				}
+			}
+			jCol, jBg := pal.addText, pal.addBg
+			if failed > 0 {
+				jCol, jBg = pal.delText, pal.delBg
+			} else if pending > 0 {
+				jCol, jBg = pal.ref, pal.pill
+			}
+			ui.Column().Style(s.Gap(4)).Children(func() {
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.ButtonBase().Label(func() string { return w.t("mr.pipeline_jobs") }).Style(s.Padding(3, 8), s.Radius(radiusSm), s.Background(jBg)).OnClick(func() {
+						next := !jobsOpen.Peek()
+						jobsOpen.Set(next)
+						m.jobsOpen = next
+					}).Children(func() {
+						ui.Textf("%s: %d/%d passed · %d failed · %d pending", w.t("mr.pipeline_jobs"), passed, len(m.jobs), failed, pending).
+							Style(s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.TextColor(jCol))
+					})
+				})
+				ui.Show(jobsOpen, func() {
+					ui.Column().Style(s.Gap(3), s.Padding(6, 8), s.Radius(radiusSm), s.Background(pal.codeBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
+						for _, job := range m.jobs {
+							jb := job
+							col := pal.addText
+							if jb.Status == "failed" || jb.Status == "canceled" {
+								col = pal.delText
+							} else if jb.Status != "success" && jb.Status != "skipped" {
+								col = pal.ref
+							}
+							ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+								ui.Text("●").Style(s.FontSize(fontMicro), s.TextColor(col))
+								ui.Text(jb.Stage + " / " + jb.Name).Style(s.FontSize(fontSmall), s.Grow(1), s.SingleLine(true))
+								ui.Text(jb.Status).Style(s.FontSize(fontMicro), s.TextColor(col))
+								if jb.WebURL != "" {
+									ui.Button(func() string { return w.t("pr.details") }).OnClick(func() { mygo.Shell.OpenExternal(jb.WebURL) })
+								}
+							})
+						}
+					})
+				}, nil)
+			})
+		}
+		if len(m.commits) > 1 && w.repo != nil {
+			opts := []string{w.tf("pr.all_commits", len(m.commits))}
+			shaByLabel := map[string]string{opts[0]: ""}
+			curLabel := opts[0]
+			curSHA := w.mrCommitSHA.Peek()
+			for _, cm := range m.commits {
+				lbl := fmt.Sprintf("%s %s", shortHash(cm.ID), cm.Title)
+				if len(lbl) > 56 {
+					lbl = lbl[:55] + "…"
+				}
+				opts = append(opts, lbl)
+				shaByLabel[lbl] = cm.ID
+				if cm.ID == curSHA {
+					curLabel = lbl
+				}
+			}
+			selSig := ui.NewSignal(curLabel)
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Text(func() string { return w.t("pr.commit_label") }).Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted))
+				ui.Select(selSig, opts).OnChange(func() {
+					sha := shaByLabel[selSig.Peek()]
+					w.mrCommitSHA.Set(sha)
+					if sha == "" {
+						w.refresh()
+						return
+					}
+					go func() {
+						st := w.settingsSnapshot()
+						dopts := git.Options{ShowWhitespace: st.ShowWhitespace, IgnoreWhitespace: st.IgnoreWhitespace}
+						cm, err := w.repo.CommitInfo(sha)
+						if err != nil {
+							return
+						}
+						files, err := w.repo.CommitDiff(cm, dopts)
+						if err != nil {
+							return
+						}
+						oldRev := ""
+						if len(cm.Parents) > 0 {
+							oldRev = cm.Parents[0]
+						}
+						w.postUI(func() {
+							states := w.buildFileStates(files, w.source, oldRev, cm.Hash)
+							w.files = states
+							w.filesSig.Set(states)
+							w.treeTick.Update(func(n int) int { return n + 1 })
+						})
+					}()
+				})
+			})
+		}
 		if strings.TrimSpace(m.meta.Description) != "" {
 			markdown.View(m.meta.Description, w.markdownOptions())
 		}

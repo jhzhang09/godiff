@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -61,6 +63,7 @@ func (w *window) settingsDialog() {
 						"settings.tab.git",
 						"settings.tab.ai",
 						"settings.tab.integrations",
+						"settings.tab.shortcuts",
 					}
 					for idx, key := range tabKeys {
 						i := idx
@@ -116,6 +119,8 @@ func (w *window) settingsDialog() {
 								w.settingsAITab(pal, st)
 							case 4:
 								w.settingsIntegrationsTab(pal, st)
+							case 5:
+								w.settingsShortcutsTab(pal, st)
 							default:
 								w.settingsAppearanceTab(pal, st)
 							}
@@ -402,6 +407,7 @@ func (w *window) settingsGitTab(pal *palette, st Settings) {
 }
 
 func (w *window) settingsAITab(pal *palette, st Settings) {
+	_ = w.aiTick.Get()
 	// Agent
 	opts := []string{w.t("settings.ai_agent.auto")}
 	names := []string{""}
@@ -423,15 +429,31 @@ func (w *window) settingsAITab(pal *palette, st Settings) {
 			for i, o := range opts {
 				if o == lbl {
 					chosen := names[i]
-					cfg.Update(func(s *Settings) { s.AIAgent = chosen })
+					cfg.Update(func(s *Settings) { s.SwitchAgent(chosen) })
 					return
 				}
 			}
 		})
 	})
 
-	// Model
-	modelSig := ui.NewSignal(st.ModelFor(st.AIAgent))
+	// Model (always bound to the resolved active agent so Auto mode stays in sync with modelMenu)
+	dir := ""
+	if w.repo != nil {
+		dir = w.repo.Root
+	}
+	targetAgent := st.AIAgent
+	initialModel := st.ModelFor(targetAgent)
+	var activeAgent agent.Agent
+	hasActiveAgent := false
+	var activeModels agentModels
+	if ag, ok := w.chosenAgent(); ok {
+		activeAgent = ag
+		hasActiveAgent = true
+		targetAgent = ag.Name
+		activeModels = modelsOf(ag, dir)
+		initialModel = w.effectiveModelFor(ag, activeModels)
+	}
+	modelSig := ui.NewSignal(initialModel)
 	ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 		ui.Text(w.t("settings.ai_model")).Style(s.FontSize(fontBody), s.FontWeight(s.Medium))
 		ui.Row().Style(s.Gap(8), s.Width(s.Fill), s.Align(s.Center)).Children(func() {
@@ -439,18 +461,14 @@ func (w *window) settingsAITab(pal *palette, st Settings) {
 			ui.TextInput(modelSig).Placeholder("default").Style(s.Grow(1))
 			ui.Button(w.t("settings.apply")).OnClick(func() {
 				v := strings.TrimSpace(modelSig.Peek())
-				cfg.Update(func(s *Settings) { s.SetModelFor(st.AIAgent, v) })
+				cfg.Update(func(s *Settings) { s.SetModelFor(targetAgent, v) })
 			})
 		})
 	})
 
 	// Reasoning effort, for the agents that take one.
-	if ag, ok := w.chosenAgent(); ok {
-		dir := ""
-		if w.repo != nil {
-			dir = w.repo.Root
-		}
-		levels := effortLevelsFor(ag, st.ModelFor(ag.Name), modelsOf(ag, dir).models)
+	if hasActiveAgent {
+		levels := effortLevelsFor(activeAgent, initialModel, activeModels.models)
 		if len(levels) > 0 {
 			labels := []string{effortLabel("")}
 			values := []string{""}
@@ -458,7 +476,7 @@ func (w *window) settingsAITab(pal *palette, st Settings) {
 				values = append(values, l)
 				labels = append(labels, effortLabel(l))
 			}
-			cur := st.ReasoningFor(ag.Name)
+			cur := st.ReasoningFor(activeAgent.Name)
 			sel := labels[0]
 			for i, v := range values {
 				if v == cur {
@@ -466,7 +484,7 @@ func (w *window) settingsAITab(pal *palette, st Settings) {
 				}
 			}
 			rSig := ui.NewSignal(sel)
-			agentName := ag.Name
+			agentName := activeAgent.Name
 			w.settingRow(w.t("ai.reasoning"), func() {
 				ui.Select(rSig, labels).OnChange(func() {
 					lbl := rSig.Peek()
@@ -490,6 +508,42 @@ func (w *window) settingsAITab(pal *palette, st Settings) {
 		})
 	})
 
+	// Repository review rules (.godiff/rules.md, .godiff/REVIEW.md, REVIEW.md)
+	if w.repo != nil {
+		_, rulesRel := agent.LoadRepoRules(w.repo.Root)
+		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+			ui.Text(w.t("settings.repo_rules")).Style(s.FontSize(fontBody), s.FontWeight(s.Medium))
+			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+				if rulesRel != "" {
+					ui.Text(rulesRel).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.Padding(3, 8), s.Radius(radiusSm),
+						s.Background(pal.pill), s.TextColor(pal.ref), s.Grow(1), s.SingleLine(true))
+					abs := filepath.Join(w.repo.Root, filepath.FromSlash(rulesRel))
+					ui.Button(w.t("diff.open_in_editor")).OnClick(func() {
+						go openEditor(w.settingsSnapshot().EditorCommand, w.repo.Root, abs, 1)
+					})
+				} else {
+					ui.Text(w.t("settings.repo_rules_none")).Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted), s.Grow(1))
+					ui.Button(w.t("settings.repo_rules_create")).OnClick(func() {
+						target := filepath.Join(w.repo.Root, ".godiff", "rules.md")
+						if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+							w.toast(err.Error())
+							return
+						}
+						if _, err := os.Stat(target); os.IsNotExist(err) {
+							starter := "# Repository Review Rules\n\n- Focus on correctness, edge cases, and concurrency safety.\n- Flag breaking API or schema changes.\n"
+							if err := os.WriteFile(target, []byte(starter), 0o644); err != nil {
+								w.toast(err.Error())
+								return
+							}
+						}
+						w.bumpAITick()
+						go openEditor(w.settingsSnapshot().EditorCommand, w.repo.Root, target, 1)
+					})
+				}
+			})
+		})
+	}
+
 	// Walkthrough Prompt
 	promptSig := ui.NewSignal(st.WalkthroughPrompt)
 	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
@@ -503,6 +557,95 @@ func (w *window) settingsAITab(pal *palette, st Settings) {
 				cfg.Update(func(s *Settings) { s.WalkthroughPrompt = v })
 			})
 		})
+	})
+}
+
+func (w *window) settingsShortcutsTab(pal *palette, st Settings) {
+	overrides := st.KeymapMap()
+	eff := effectiveShortcutDefs(st)
+	errSig := ui.NewSignal("")
+
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+		ui.Text(w.t("settings.shortcuts_hint")).Style(s.FontSize(fontSmall), s.TextColor(s.Palette.TextMuted), s.Grow(1))
+		if len(overrides) > 0 {
+			ui.Button(w.t("settings.shortcuts_reset_all")).OnClick(func() {
+				cfg.Update(func(s *Settings) { s.Keymap = "" })
+			})
+		}
+	})
+
+	ui.Show(func() bool { return errSig.Get() != "" }, func() {
+		ui.Box().Style(s.Padding(6, 10), s.Radius(radiusSm), s.Background(pal.delBg)).Children(func() {
+			ui.Text(errSig).Style(s.FontSize(fontSmall), s.TextColor(pal.delText))
+		})
+	}, nil)
+
+	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+		for _, def := range eff {
+			d := def
+			if d.ID == "" {
+				continue
+			}
+			curOverride := overrides[d.ID]
+			inSig := ui.NewSignal(curOverride)
+			ui.Row().Style(s.Width(s.Fill), s.Padding(6, 8), s.Gap(8), s.Radius(radiusSm), s.Align(s.Center),
+				s.Background(pal.headerBg), s.BorderWidth(1), s.BorderColor(pal.cardBorder)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+					ui.Text(w.t(d.Help)).Style(s.FontSize(fontBody), s.SingleLine(true))
+					ui.Text(d.ID).Style(s.Font(w.codeFont()), s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+				})
+				ui.Text(shortcutKeycap(d)).Style(s.Font(w.codeFont()), s.FontSize(fontSmall), s.Padding(2, 6), s.Radius(radiusXs),
+					s.Background(pal.pill), s.TextColor(pal.ref), s.NoShrink(true))
+				ui.TextInput(inSig).Placeholder("Mod+Shift+k").Style(s.Width(135), s.NoShrink(true))
+				ui.Button(w.t("settings.apply")).OnClick(func() {
+					spec := strings.TrimSpace(inSig.Peek())
+					if spec == "" {
+						cfg.Update(func(s *Settings) {
+							m := s.KeymapMap()
+							if m != nil {
+								delete(m, d.ID)
+								s.Keymap = canonicalKeymapJSON(m)
+							}
+						})
+						errSig.Set("")
+						return
+					}
+					mods, key, ok := parseBinding(spec)
+					if !ok {
+						errSig.Set(w.tfPeek("settings.shortcuts_invalid", spec))
+						return
+					}
+					// Check conflict with another shortcut.
+					for _, other := range eff {
+						if other.ID != d.ID && other.Mods == mods && other.Key == key {
+							errSig.Set(w.tfPeek("settings.shortcuts_conflict", spec, other.ID))
+							return
+						}
+					}
+					errSig.Set("")
+					cfg.Update(func(s *Settings) {
+						m := s.KeymapMap()
+						if m == nil {
+							m = map[string]string{}
+						}
+						m[d.ID] = spec
+						s.Keymap = canonicalKeymapJSON(m)
+					})
+				})
+				if curOverride != "" {
+					ui.Button(w.t("settings.shortcuts_reset")).OnClick(func() {
+						errSig.Set("")
+						cfg.Update(func(s *Settings) {
+							m := s.KeymapMap()
+							if m != nil {
+								delete(m, d.ID)
+								s.Keymap = canonicalKeymapJSON(m)
+							}
+						})
+					})
+				}
+			})
+		}
 	})
 }
 

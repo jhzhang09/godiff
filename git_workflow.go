@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -24,6 +25,7 @@ func (w *window) refreshGitWorkflow() {
 		stashes, _ := repo.Stashes()
 		tags, _ := repo.Tags()
 		reflog, _ := repo.Reflog(25)
+		worktrees, _ := repo.Worktrees()
 		cmdLog := repo.CommandLog()
 		w.postWork(func() {
 			w.branchStatusSig.Set(st)
@@ -35,6 +37,9 @@ func (w *window) refreshGitWorkflow() {
 			w.gitStashesSig.Set(stashes)
 			w.gitTagsSig.Set(tags)
 			w.gitReflogSig.Set(reflog)
+			if w.worktreesSig != nil {
+				w.worktreesSig.Set(worktrees)
+			}
 			w.gitCmdLogSig.Set(cmdLog)
 		})
 	}()
@@ -1168,6 +1173,107 @@ func (w *window) gitRefsTree(pal *palette) {
 										})
 									}
 								}
+							})
+						}
+					}
+
+					// Worktrees section
+					if w.worktreesSig != nil {
+						wts := w.worktreesSig.Get()
+						var filteredWTs []git.WorktreeInfo
+						for _, wt := range wts {
+							if q == "" || strings.Contains(strings.ToLower(wt.Path), q) || strings.Contains(strings.ToLower(wt.Branch), q) {
+								filteredWTs = append(filteredWTs, wt)
+							}
+						}
+						if len(filteredWTs) > 0 || q == "" {
+							wtTheme := refSectionTheme{
+								bar:    pal.blue,
+								accent: pal.blue,
+								tintBg: pal.blue.Alpha(0.10),
+							}
+							worktreesLabel := w.t("git.worktrees")
+							ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+								ui.Row().Style(s.Width(s.Fill), s.Padding(6, 4, 3), s.Gap(6), s.Align(s.Center)).Children(func() {
+									ui.ButtonBase().Label(worktreesLabel).Style(s.Grow(1), s.MinWidth(0), s.Padding(2, 4), s.Radius(radiusSm), s.Hover(s.Background(pal.hover))).OnClick(func() {
+										w.gitWorktreesOpen.Update(func(v bool) bool { return !v })
+									}).Children(func() {
+										ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
+											ui.Icon(func() *ui.SVG {
+												if !w.gitWorktreesOpen.Get() {
+													return iconChevronRight
+												}
+												return iconChevronDown
+											}).Style(s.Width(11), s.Height(11), s.TextColor(s.Palette.TextMuted))
+											ui.Text(worktreesLabel).Style(s.FontSize(fontMicro), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted))
+											ui.Textf("%d", len(filteredWTs)).Style(s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted))
+										})
+									})
+									roostCircleIconButton(pal, iconPlus, w.t("git.add_worktree")).OnClick(w.openAddWorktreeDialog)
+								})
+								ui.Show(w.gitWorktreesOpen, func() {
+									for _, wt := range filteredWTs {
+										wtItem := wt
+										label := wtItem.Branch
+										if label == "" {
+											label = wtItem.Head
+										}
+										if label == "" {
+											label = filepath.Base(wtItem.Path)
+										}
+										buildWTMenu := func(m *ui.Menu) {
+											if !wtItem.Current {
+												m.Item(w.tPeek("git.open_worktree")).OnClick(func() {
+													openRecent(wtItem.Path)
+												})
+											}
+											m.Item(w.tPeek("diff.copy_path")).OnClick(func() {
+												if c := ui.Current(); c != nil {
+													c.WriteClipboard(wtItem.Path)
+													c.Toast(w.tf("git.notice_copied", wtItem.Path))
+												}
+											})
+											if !wtItem.Current {
+												m.Separator()
+												m.Item(w.tPeek("git.remove_worktree") + "…").Danger().OnClick(func() {
+													w.askGitConfirm(
+														w.tPeek("git.remove_worktree"),
+														w.tf("git.confirm_remove_worktree", wtItem.Path),
+														func() {
+															w.runGitAction(w.tf("git.notice_worktree_removed", filepath.Base(wtItem.Path)), func() (string, error) {
+																return w.repo.RemoveWorktree(wtItem.Path, false)
+															})
+														},
+													)
+												})
+											}
+										}
+										bg := s.Transparent
+										if wtItem.Current {
+											bg = wtTheme.tintBg
+										}
+										ui.Row().Group().ContextMenu(buildWTMenu).Style(selectableRowAttrs(0, wtItem.Current, bg)...).Children(func() {
+											renderSelectionBar(wtItem.Current, wtTheme.bar)
+											ui.ButtonBase().Label(wtItem.Path).Tooltip(wtItem.Path).Style(s.Grow(1), s.MinWidth(0)).OnClick(func() {
+												if !wtItem.Current {
+													openRecent(wtItem.Path)
+												}
+											}).Children(func() {
+												ui.Column().Style(s.Width(s.Fill), s.Gap(1)).Children(func() {
+													ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Align(s.Center)).Children(func() {
+														ui.Icon(iconFolder).Style(s.Width(12), s.Height(12), s.TextColor(wtTheme.accent), s.NoShrink(true))
+														ui.Text(label).Style(s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+														if wtItem.Current {
+															ui.Text("●").Style(s.FontSize(fontMicro), s.TextColor(wtTheme.accent))
+														}
+													})
+													ui.Text(abbreviateHome(wtItem.Path)).Style(s.Font(w.codeFont()), s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+												})
+											})
+											renderMoreBtn(worktreesLabel, wtItem.Current, buildWTMenu)
+										})
+									}
+								}, nil)
 							})
 						}
 					}

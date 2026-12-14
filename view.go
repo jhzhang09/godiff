@@ -82,6 +82,13 @@ func (w *window) view() {
 	w.gitDialogs()
 	w.commitPickerDialog()
 	w.mergePRDialog()
+	w.mergeMRDialog()
+	w.createPRDialog()
+	w.fileHistoryDialog()
+	w.blameDialog()
+	w.addWorktreeDialog()
+	w.rewordDialog()
+	w.squashDialog()
 	w.reviewDialog()
 	w.definitionDialog()
 
@@ -478,6 +485,20 @@ func (w *window) toolbar() {
 							Style(s.FontSize(fontSmall), s.FontWeight(s.Bold), s.TextColor(s.Palette.Accent))
 					}, nil)
 				})
+			ui.Show(func() bool {
+				return len(w.commentsSig.Get()) > 0 && w.sourceSig.Get().kind == sourceWorkingTree && w.repo != nil
+			}, func() {
+				roostCapsuleDivider(pal)
+				ui.ButtonBase().Label(func() string { return w.t("comment.fix_all") }).Tooltip(func() string { return w.t("comment.fix_all_tip") }).
+					Style(s.Height(24), s.Padding(0, 7), s.Radius(radiusPill), s.Gap(4), s.Align(s.Center), s.Justify(s.Center),
+						s.Hover(s.Background(pal.hover))).
+					OnClick(func() {
+						w.fixCommentsWithAI(w.comments, w.tfPeek("comment.fix_all_label", w.pendingComments()))
+					}).
+					Children(func() {
+						ui.Icon(iconSparkle).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.Accent))
+					})
+			}, nil)
 			roostCapsuleDivider(pal)
 			ui.ButtonBase().Label(func() string { return w.t("menu.export_html") }).Tooltip(func() string { return w.t("menu.export_html") }).
 				Style(s.Width(26), s.Height(24), s.Radius(radiusPill), s.Align(s.Center), s.Justify(s.Center),
@@ -947,7 +968,9 @@ func (w *window) anyDialogOpen() bool {
 	sigs := []*ui.Signal[bool]{
 		w.settingsOpen, w.helpOpen, w.dialogOpen, w.globalSearchOpen,
 		w.repoSwitcherOpen, w.askAIOpen, w.commitPickerOpen, w.branchPopOpen,
-		w.submitOpen, w.mergePROpen, w.defOpen, w.discardOpen, w.unsavedDialog,
+		w.submitOpen, w.mergePROpen, w.mergeMROpen, w.createPROpen,
+		w.fileHistoryOpen, w.blameOpen, w.addWorktreeOpen, w.rewordOpen, w.squashOpen,
+		w.defOpen, w.discardOpen, w.unsavedDialog,
 		w.newBranchOpen, w.renameBranchOpen, w.stashSaveOpen, w.newTagOpen,
 		w.resetDialogOpen, w.discardFileOpen, w.gitConfirmOpen, w.aiFixConfirmOpen,
 	}

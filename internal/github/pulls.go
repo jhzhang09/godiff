@@ -73,12 +73,32 @@ func (c *Client) PullCommits(ctx context.Context, repo Repo, number int) ([]Pull
 	return paginate[PullCommit](ctx, c, fmt.Sprintf("/repos/%s/pulls/%d/commits", repo, number))
 }
 
+// CreatePullRequest specifies the fields for opening a new GitHub pull request.
+type CreatePullRequest struct {
+	Title string `json:"title"`
+	Body  string `json:"body,omitempty"`
+	Head  string `json:"head"`
+	Base  string `json:"base"`
+	Draft bool   `json:"draft,omitempty"`
+}
+
+// CreatePull opens a new pull request on GitHub.
+func (c *Client) CreatePull(ctx context.Context, repo Repo, req CreatePullRequest) (*PullRequest, error) {
+	var p PullRequest
+	if _, err := c.do(ctx, http.MethodPost, fmt.Sprintf("/repos/%s/pulls", repo), req, &p); err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
 // Summary is a pull request as a list shows it. Without a token, the
 // review decision, the checks and the counts are unknown.
 type Summary struct {
 	Number         int
 	Title          string
 	URL            string
+	State          string // open or closed
+	Merged         bool
 	Draft          bool
 	Author         User
 	HeadRef        string
@@ -103,33 +123,47 @@ type Label struct {
 // updated first: the first hundred.
 func (c *Client) OpenPulls(ctx context.Context, repo Repo) ([]Summary, error) {
 	if c.Token == "" {
-		return c.openPullsREST(ctx, repo)
+		return c.pullsREST(ctx, repo, "open")
 	}
 	return c.openPullsGraphQL(ctx, repo)
 }
 
+// Pulls returns pull requests filtered by state ("open", "closed", or "all").
+func (c *Client) Pulls(ctx context.Context, repo Repo, state string) ([]Summary, error) {
+	if state == "" || state == "open" {
+		return c.OpenPulls(ctx, repo)
+	}
+	return c.pullsREST(ctx, repo, state)
+}
+
 func (c *Client) openPullsREST(ctx context.Context, repo Repo) ([]Summary, error) {
+	return c.pullsREST(ctx, repo, "open")
+}
+
+func (c *Client) pullsREST(ctx context.Context, repo Repo, state string) ([]Summary, error) {
 	var items []struct {
-		Number    int       `json:"number"`
-		Title     string    `json:"title"`
-		HTMLURL   string    `json:"html_url"`
-		Draft     bool      `json:"draft"`
-		User      User      `json:"user"`
-		Head      Branch    `json:"head"`
-		CreatedAt time.Time `json:"created_at"`
-		UpdatedAt time.Time `json:"updated_at"`
+		Number    int        `json:"number"`
+		Title     string     `json:"title"`
+		HTMLURL   string     `json:"html_url"`
+		State     string     `json:"state"`
+		MergedAt  *time.Time `json:"merged_at"`
+		Draft     bool       `json:"draft"`
+		User      User       `json:"user"`
+		Head      Branch     `json:"head"`
+		CreatedAt time.Time  `json:"created_at"`
+		UpdatedAt time.Time  `json:"updated_at"`
 		Labels    []struct {
 			Name  string `json:"name"`
 			Color string `json:"color"`
 		} `json:"labels"`
 	}
-	path := fmt.Sprintf("/repos/%s/pulls?state=open&sort=updated&direction=desc&per_page=100", repo)
+	path := fmt.Sprintf("/repos/%s/pulls?state=%s&sort=updated&direction=desc&per_page=100", repo, state)
 	if _, err := c.do(ctx, http.MethodGet, path, nil, &items); err != nil {
 		return nil, err
 	}
 	out := make([]Summary, 0, len(items))
 	for _, it := range items {
-		s := Summary{Number: it.Number, Title: it.Title, URL: it.HTMLURL, Draft: it.Draft, Author: it.User,
+		s := Summary{Number: it.Number, Title: it.Title, URL: it.HTMLURL, State: it.State, Merged: it.MergedAt != nil, Draft: it.Draft, Author: it.User,
 			HeadRef: it.Head.Ref, CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt}
 		for _, l := range it.Labels {
 			s.Labels = append(s.Labels, Label{Name: l.Name, Color: l.Color})

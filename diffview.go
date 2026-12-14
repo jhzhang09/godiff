@@ -131,6 +131,8 @@ func (w *window) mountDiffState(f *fileState, layout editor.DiffLayout, st Setti
 			w.mrDiscussionCard(f, v)
 		case *aiNote:
 			w.aiNoteCard(v)
+		case *conflictBlockAnnotation:
+			w.conflictBlockCard(v)
 		}
 	}
 	w.populateAnnotations(f, d)
@@ -281,6 +283,20 @@ func (w *window) populateAnnotations(f *fileState, d *editor.DiffState) {
 			Height: estimateAnnotationHeight(76, n.text),
 			Key:    n,
 		})
+	}
+	if f.Status == diff.Conflict && w.repo != nil {
+		txt := f.newText
+		if d.New != nil {
+			txt = d.New.String()
+		}
+		for _, blk := range findConflictBlocks(f.Path, txt) {
+			anns = append(anns, editor.DiffAnnotation{
+				Side:   editor.DiffNew,
+				Line:   blk.StartLine,
+				Height: 42,
+				Key:    blk,
+			})
+		}
 	}
 	d.Annotations = anns
 }
@@ -695,6 +711,11 @@ func (w *window) commitActionsMenu(pal *palette, cm git.Commit) {
 			})
 		})
 		m.Separator()
+		if cm.Hash == w.repo.HeadHash() {
+			m.Item(w.tPeek("git.reword_commit") + "…").OnClick(func() {
+				w.openRewordHeadDialog(cm)
+			})
+		}
 		m.Item(w.tPeek("git.new_branch_from")).OnClick(func() {
 			w.newBranchName.Set("")
 			w.newBranchBase.Set(cm.Hash)
@@ -728,6 +749,12 @@ func (w *window) multiCommitBanner(pal *palette, commits []git.Commit) {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Icon(iconCommit).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.Accent), s.NoShrink(true))
 			ui.Text(w.tf("git.multi_commits_title", len(commits))).Style(s.FontSize(fontHeading), s.FontWeight(s.Bold), s.Grow(1))
+			if canSquashCommitsFromHead(w.repo, commits) {
+				cms := commits
+				ui.Button(w.tf("git.squash_btn", len(cms))).OnClick(func() {
+					w.openSquashDialog(cms)
+				})
+			}
 		})
 		if w.rangeNewSig.Peek() != "" {
 			ui.Text(w.t("git.combined"))
@@ -1013,6 +1040,7 @@ func (w *window) fileCard(idx int, f *fileState) {
 		w.fileHeader(idx, f)
 		w.fileNotesBanner(f)
 		if f.Status == diff.Conflict && w.repo != nil {
+			blocks := findConflictBlocks(f.Path, f.newText)
 			ui.Row().Style(
 				s.Width(s.Fill),
 				s.Padding(8, 14),
@@ -1023,7 +1051,11 @@ func (w *window) fileCard(idx int, f *fileState) {
 				s.BorderColor(pal.delText.Alpha(0.25)),
 			).Children(func() {
 				ui.Icon(iconAlert).Style(s.Width(14), s.Height(14), s.TextColor(pal.delText))
-				ui.Text(w.t("diff.merge_conflict")).Style(s.FontSize(fontBody), s.FontWeight(s.Semibold), s.TextColor(pal.delText), s.Grow(1))
+				title := w.t("diff.merge_conflict")
+				if len(blocks) > 0 {
+					title = w.tf("diff.merge_conflict_blocks", len(blocks))
+				}
+				ui.Text(title).Style(s.FontSize(fontBody), s.FontWeight(s.Semibold), s.TextColor(pal.delText), s.Grow(1))
 				ui.Button(w.t("git.accept_ours")).OnClick(func() {
 					w.runGitAction("Accepted ours for "+f.Path, func() (string, error) {
 						return "", w.repo.ResolveConflictFile(f.Path, "ours")
@@ -1137,31 +1169,75 @@ func (w *window) fileHeader(idx int, f *fileState) {
 			ui.PrimaryButton(w.t("diff.save")).OnClick(func() { w.saveFile(f) })
 		}, nil)
 
-		// Multi-line selection comment action
+		// Multi-line selection actions (Comment, Ask AI, Stage/Unstage/Discard lines)
 		if f.selectedRange != nil {
+			clearSel := func() {
+				f.selectedRange.Set(nil)
+				if f.diffState != nil {
+					f.diffState.SetSelectedLines(editor.DiffLineRange{}, false)
+				}
+			}
+			canLinePatch := w.source.kind == sourceWorkingTree && w.repo != nil &&
+				f.Status != diff.Untracked && f.Status != diff.Deleted && !f.Binary && !f.Directory
 			ui.Show(func() bool { return f.selectedRange.Get() != nil }, func() {
-				ui.Button(func() string {
-					r := f.selectedRange.Get()
-					if r == nil {
-						return ""
-					}
-					if r.Start == r.End {
-						return w.tf("diff.comment_line", r.Start+1)
-					}
-					return w.tf("diff.comment_lines", r.Start+1, r.End+1)
-				}).OnClick(func() {
-					r := f.selectedRange.Peek()
-					if r == nil {
-						return
-					}
-					sd := sideNew
-					if r.Side == editor.DiffOld {
-						sd = sideOld
-					}
-					w.addComment(f.Path, sd, r.Start+1, r.End+1)
-					f.selectedRange.Set(nil)
-					if f.diffState != nil {
-						f.diffState.SetSelectedLines(editor.DiffLineRange{}, false)
+				ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
+					ui.Button(func() string {
+						r := f.selectedRange.Get()
+						if r == nil {
+							return ""
+						}
+						if r.Start == r.End {
+							return w.tf("diff.comment_line", r.Start+1)
+						}
+						return w.tf("diff.comment_lines", r.Start+1, r.End+1)
+					}).OnClick(func() {
+						r := f.selectedRange.Peek()
+						if r == nil {
+							return
+						}
+						sd := sideNew
+						if r.Side == editor.DiffOld {
+							sd = sideOld
+						}
+						w.addComment(f.Path, sd, r.Start+1, r.End+1)
+						clearSel()
+					})
+					ui.Button(func() string { return w.t("diff.ask_ai") }).OnClick(func() {
+						r := f.selectedRange.Peek()
+						if r == nil {
+							return
+						}
+						sd := sideNew
+						if r.Side == editor.DiffOld {
+							sd = sideOld
+						}
+						w.openAskAISelection(f, sd, r.Start+1, r.End+1)
+					})
+					if canLinePatch {
+						if f.Section == diff.SectionStaged {
+							ui.Button(func() string { return w.t("diff.unstage_lines") }).OnClick(func() {
+								if r := f.selectedRange.Peek(); r != nil {
+									w.unstageSelectedLines(f, *r)
+									clearSel()
+								}
+							})
+						} else {
+							ui.Button(func() string { return w.t("diff.stage_lines") }).OnClick(func() {
+								if r := f.selectedRange.Peek(); r != nil {
+									w.stageSelectedLines(f, *r)
+									clearSel()
+								}
+							})
+							ui.Button(func() string { return w.t("diff.discard_lines") }).OnClick(func() {
+								if r := f.selectedRange.Peek(); r != nil {
+									sel := *r
+									w.askGitConfirm(w.tPeek("diff.discard_lines"), w.tfPeek("diff.confirm_discard_lines", f.Path, sel.Start+1, sel.End+1), func() {
+										w.discardSelectedLines(f, sel)
+										clearSel()
+									})
+								}
+							})
+						}
 					}
 				})
 			}, nil)
@@ -1270,6 +1346,15 @@ func (w *window) fileHeader(idx int, f *fileState) {
 					}
 				}
 				if w.repo != nil {
+					m.Separator()
+					m.Item(w.t("diff.file_history") + "…").OnClick(func() {
+						w.openFileHistory(f.Path)
+					})
+					if !f.Binary && !f.Directory && f.Status != diff.Untracked && f.Status != diff.Deleted {
+						m.Item(w.t("diff.git_blame") + "…").OnClick(func() {
+							w.openBlame(f)
+						})
+					}
 					m.Separator()
 					m.Item(w.t("diff.open_in_editor")).OnClick(func() {
 						abs := filepath.Join(w.repo.Root, filepath.FromSlash(f.Path))

@@ -185,6 +185,9 @@ type mrState struct {
 	meta        *gitlab.MergeRequest
 	head        string
 	discussions []gitlab.Discussion
+	commits     []gitlab.Commit
+	jobs        []gitlab.Job
+	jobsOpen    bool
 	loading     bool
 	err         error
 	viewer      string
@@ -323,6 +326,14 @@ func (w *window) fetchMergeRequest(src source, opts git.Options) (*mrState, []*d
 	}
 	if v, err := client.Viewer(ctx); err == nil {
 		ms.viewer = v
+	}
+	if cms, err := client.MergeRequestCommits(ctx, repo, iid); err == nil {
+		ms.commits = cms
+	}
+	if meta.HeadPipeline != nil && meta.HeadPipeline.ID > 0 {
+		if jobs, err := client.PipelineJobs(ctx, repo, meta.HeadPipeline.ID); err == nil {
+			ms.jobs = jobs
+		}
 	}
 	return ms, files, mb, nil
 }

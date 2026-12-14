@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/egoist/godiff/internal/agent"
 	"github.com/egoist/godiff/internal/diff"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -122,6 +123,48 @@ func (w *window) copyComments() {
 	}
 }
 
+func fixItemsFromComments(comments []*comment) []agent.FixItem {
+	var items []agent.FixItem
+	for _, cm := range comments {
+		if cm == nil || !cm.pending() {
+			continue
+		}
+		sd := "additions"
+		if cm.side == sideOld {
+			sd = "deletions"
+		}
+		text := strings.TrimSpace(cm.currentText())
+		if cm.start > 0 && cm.start != cm.line {
+			lo, hi := min(cm.start, cm.line), max(cm.start, cm.line)
+			text = fmt.Sprintf("(lines %d-%d) %s", lo, hi, text)
+		}
+		items = append(items, agent.FixItem{
+			Group: "Review Comment",
+			Path:  cm.path,
+			Side:  sd,
+			Line:  cm.line,
+			Text:  text,
+		})
+	}
+	return items
+}
+
+func (w *window) fixCommentsWithAI(comments []*comment, label string) {
+	if w.repo == nil || w.source.kind != sourceWorkingTree {
+		return
+	}
+	items := fixItemsFromComments(comments)
+	if len(items) == 0 {
+		w.toast(w.tPeek("comment.fix_empty"))
+		return
+	}
+	rt := w.activeReviewForSource(w.source)
+	if rt == nil {
+		rt = w.createAISession(w.source)
+	}
+	w.requestAIFix(rt, items, label)
+}
+
 func (w *window) commentCard(cm *comment, f *fileState) {
 	cm.ensureSignals()
 	c := ui.Current()
@@ -143,6 +186,13 @@ func (w *window) commentCard(cm *comment, f *fileState) {
 				ui.Button(w.t("comment.post")).Disabled(cm.posting).OnClick(func() {
 					cm.text = cm.textSig.Peek()
 					w.postMRComment(cm)
+				})
+			} else if w.source.kind == sourceWorkingTree && w.repo != nil {
+				ui.Button(w.t("ai.fix_btn")).Disabled(func() bool {
+					return strings.TrimSpace(cm.textSig.Get()) == "" || w.anyFixRunning()
+				}).OnClick(func() {
+					cm.text = cm.textSig.Peek()
+					w.fixCommentsWithAI([]*comment{cm}, fmt.Sprintf("%s:%d", cm.path, cm.line))
 				})
 			}
 			ui.Button(w.t("comment.insert_suggestion")).OnClick(func() {

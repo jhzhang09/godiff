@@ -271,21 +271,25 @@ func effectiveShortcutDefs(s Settings) []shortcutDef {
 	return resolveKeymap(shortcutDefs(), s.KeymapMap())
 }
 
-// registerShortcuts binds every shortcut of the registry to the window.
+// registerShortcuts binds every shortcut of the registry to the window,
+// updating dynamically when the user edits keymap settings.
 func (w *window) registerShortcuts() {
-	c := ui.Current()
-	for _, def := range effectiveShortcutDefs(w.settingsSnapshot()) {
-		d := def
-		ui.Shortcut(d.Mods, d.Key, func() {
-			if d.TextGuard && c.FocusTakesText() {
-				return
-			}
-			if d.Guard != nil && !d.Guard(w) {
-				return
-			}
-			d.Run(w)
-		})
-	}
+	ui.Dynamic(func() {
+		st := w.settingsSig.Get()
+		c := ui.Current()
+		for _, def := range effectiveShortcutDefs(st) {
+			d := def
+			ui.Shortcut(d.Mods, d.Key, func() {
+				if d.TextGuard && c.FocusTakesText() {
+					return
+				}
+				if d.Guard != nil && !d.Guard(w) {
+					return
+				}
+				d.Run(w)
+			})
+		}
+	})
 }
 
 // shortcutClick is the menu action of a shortcut, so that a menu item and

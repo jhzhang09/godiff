@@ -145,22 +145,48 @@ func codexModels(data []byte) ([]Model, error) {
 func agyModels(data []byte) []Model {
 	var models []Model
 	for line := range strings.Lines(string(data)) {
-		line = strings.TrimSpace(line)
+		line = strings.TrimSpace(stripANSI(line))
 		if line == "" {
 			continue
 		}
 		id, label, tab := strings.Cut(line, "\t")
 		if !tab {
-			if strings.HasPrefix(line, "Fetching") {
+			lower := strings.ToLower(line)
+			if strings.HasPrefix(lower, "fetching") || strings.HasPrefix(lower, "available models") || strings.HasPrefix(lower, "loading") {
 				continue
 			}
 			id, label = line, line
 		}
-		if id = strings.TrimSpace(id); id != "" {
-			models = append(models, Model{ID: id, Label: strings.TrimSpace(label)})
+		id = strings.TrimSpace(id)
+		label = strings.TrimSpace(label)
+		if id == "" || strings.EqualFold(id, "id") || strings.EqualFold(id, "model") {
+			continue
 		}
+		if label == "" {
+			label = id
+		}
+		models = append(models, Model{ID: id, Label: label})
 	}
 	return models
+}
+
+func stripANSI(s string) string {
+	if !strings.ContainsRune(s, '\x1b') {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\x1b' && i+1 < len(s) && s[i+1] == '[' {
+			i += 2
+			for i < len(s) && !((s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= 'a' && s[i] <= 'z')) {
+				i++
+			}
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
 }
 
 // providerModels reads OpenCode's list of models, one provider/model a

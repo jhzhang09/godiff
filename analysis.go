@@ -248,7 +248,7 @@ func (w *window) agentRequest(files []*fileState) agent.Request {
 		Checkout: w.source.kind == sourceWorkingTree || w.source.kind == sourceBranch,
 	}
 	if ag, ok := w.chosenAgent(); ok {
-		req.Model = w.settingsSnapshot().ModelFor(ag.Name)
+		req.Model = w.effectiveModel(ag)
 		req.Reasoning = w.effectiveReasoning(ag)
 	} else {
 		req.Model = w.settingsSnapshot().AIModel
@@ -1114,7 +1114,7 @@ func (w *window) runSessionFix(rt *aiSessionRuntime, items []agent.FixItem, targ
 	st := w.settingsSnapshot()
 	req := agent.FixRequest{
 		Dir:          w.repo.Root,
-		Model:        st.ModelFor(ag.Name),
+		Model:        w.effectiveModel(ag),
 		Reasoning:    w.effectiveReasoning(ag),
 		Scope:        rt.session.ScopeLabel,
 		Items:        items,
@@ -1302,6 +1302,12 @@ func modelsOf(a agent.Agent, dir string) agentModels {
 		list = &agentModels{}
 		modelsFound.byAgent[a.Name] = list
 	}
+	if a.Name == "claude" && !list.done && !list.fetching {
+		models, def, err := agent.Models(context.Background(), a, dir)
+		list.models, list.def, list.err = models, def, err
+		list.done, list.fetching, list.fetchedAt = true, false, time.Now()
+		return *list
+	}
 	if detectAgents && !list.fetching && (!list.done || time.Since(list.fetchedAt) > 5*time.Minute) {
 		list.fetching = true
 		go func() {
@@ -1314,6 +1320,78 @@ func modelsOf(a agent.Agent, dir string) agentModels {
 		}()
 	}
 	return *list
+}
+
+func refreshModelsOf(a agent.Agent, dir string) {
+	modelsFound.mu.Lock()
+	if modelsFound.byAgent == nil {
+		modelsFound.byAgent = map[string]*agentModels{}
+	}
+	list := modelsFound.byAgent[a.Name]
+	if list == nil {
+		list = &agentModels{}
+		modelsFound.byAgent[a.Name] = list
+	}
+	if list.fetching {
+		modelsFound.mu.Unlock()
+		return
+	}
+	list.done = false
+	list.err = nil
+	list.fetchedAt = time.Time{}
+	modelsFound.mu.Unlock()
+	invalidateWindows()
+	_ = modelsOf(a, dir)
+}
+
+func looksLikeForeignLegacyModel(agentName, model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if m == "" {
+		return false
+	}
+	isOpenAI := strings.HasPrefix(m, "gpt-") || strings.HasPrefix(m, "gpt4") ||
+		strings.HasPrefix(m, "o1") || strings.HasPrefix(m, "o3") || strings.HasPrefix(m, "o4") ||
+		strings.Contains(m, "codex")
+	isClaude := strings.Contains(m, "claude") || m == "sonnet" || m == "opus" || m == "haiku" || m == "fable"
+	isGemini := strings.HasPrefix(m, "gemini")
+	switch agentName {
+	case "agy":
+		return isOpenAI
+	case "claude":
+		return isOpenAI || isGemini
+	case "codex":
+		return isClaude || isGemini
+	}
+	return false
+}
+
+func (w *window) effectiveModelFor(a agent.Agent, list agentModels) string {
+	st := w.settingsSnapshot()
+	if own := st.OwnModelFor(a.Name); own != "" {
+		return own
+	}
+	legacy := strings.TrimSpace(st.AIModel)
+	if legacy == "" {
+		return ""
+	}
+	if list.done && list.err == nil && len(list.models) > 0 {
+		if slices.ContainsFunc(list.models, func(md agent.Model) bool { return md.ID == legacy }) {
+			return legacy
+		}
+		return ""
+	}
+	if looksLikeForeignLegacyModel(a.Name, legacy) {
+		return ""
+	}
+	return legacy
+}
+
+func (w *window) effectiveModel(a agent.Agent) string {
+	dir := ""
+	if w.repo != nil {
+		dir = w.repo.Root
+	}
+	return w.effectiveModelFor(a, modelsOf(a, dir))
 }
 
 func invalidateWindows() {
@@ -1345,7 +1423,7 @@ func (w *window) agentMenuItems(m *ui.Menu, installed []agent.Agent, known bool)
 		autoLabel = w.t("settings.ai_agent.auto") + " (" + installed[0].Label + ")"
 	}
 	m.Item(autoLabel).Checked(w.settingsSnapshot().AIAgent == "").OnClick(func() {
-		cfg.Update(func(s *Settings) { s.AIAgent = "" })
+		cfg.Update(func(s *Settings) { s.SwitchAgent("") })
 	})
 	m.Separator()
 	for _, a := range agent.All {
@@ -1356,7 +1434,7 @@ func (w *window) agentMenuItems(m *ui.Menu, installed []agent.Agent, known bool)
 			item += " (not installed)"
 		}
 		m.Item(item).Checked(w.settingsSnapshot().AIAgent == ag.Name).Disabled(missing).OnClick(func() {
-			cfg.Update(func(s *Settings) { s.AIAgent = ag.Name })
+			cfg.Update(func(s *Settings) { s.SwitchAgent(ag.Name) })
 		})
 	}
 }
@@ -1371,12 +1449,12 @@ func (w *window) modelMenu() {
 		dir = w.repo.Root
 	}
 	list := modelsOf(a, dir)
-	chosen := w.settingsSnapshot().ModelFor(a.Name)
+	chosen := w.effectiveModelFor(a, list)
 	label := "Default Model"
 	if chosen != "" {
 		label = modelName(chosen, list.models)
 	}
-	ui.MenuButton(label, func(m *ui.Menu) { w.modelMenuItems(m, list, chosen, a.Name) }).Tooltip(func() string { return w.tf("ai.model_tooltip", cmp.Or(chosen, cmp.Or(list.def, a.Label))) })
+	ui.MenuButton(label, func(m *ui.Menu) { w.modelMenuItems(m, list, chosen, a, dir) }).Tooltip(func() string { return w.tf("ai.model_tooltip", cmp.Or(chosen, cmp.Or(list.def, a.Label))) })
 }
 
 func (w *window) analysisModelOptions(m *ui.Menu) {
@@ -1385,10 +1463,10 @@ func (w *window) analysisModelOptions(m *ui.Menu) {
 		w.agentMenuItems(sub, installed, known)
 	})
 	if a, ok := w.chosenAgent(); ok && w.repo != nil {
-		chosen := w.settingsSnapshot().ModelFor(a.Name)
 		list := modelsOf(a, w.repo.Root)
+		chosen := w.effectiveModelFor(a, list)
 		m.Submenu(w.tPeek("settings.ai_model"), func(sub *ui.Menu) {
-			w.modelMenuItems(sub, list, chosen, a.Name)
+			w.modelMenuItems(sub, list, chosen, a, w.repo.Root)
 		})
 		if levels := effortLevelsFor(a, chosen, list.models); len(levels) > 0 {
 			m.Submenu(w.tPeek("ai.reasoning"), func(sub *ui.Menu) {
@@ -1426,8 +1504,9 @@ func (w *window) effectiveReasoning(a agent.Agent) string {
 		return ""
 	}
 	if a.Name == "codex" && w.repo != nil {
-		model := w.settingsSnapshot().ModelFor(a.Name)
-		for _, md := range modelsOf(a, w.repo.Root).models {
+		list := modelsOf(a, w.repo.Root)
+		model := w.effectiveModelFor(a, list)
+		for _, md := range list.models {
 			if md.ID == model && md.Efforts != "" && !slices.Contains(strings.Split(md.Efforts, ","), eff) {
 				return ""
 			}
@@ -1467,7 +1546,8 @@ func (w *window) reasoningMenuItems(m *ui.Menu, a agent.Agent, levels []string) 
 	}
 }
 
-func (w *window) modelMenuItems(m *ui.Menu, list agentModels, chosen string, agentName string) {
+func (w *window) modelMenuItems(m *ui.Menu, list agentModels, chosen string, a agent.Agent, dir string) {
+	agentName := a.Name
 	setModel := func(id string) { cfg.Update(func(s *Settings) { s.SetModelFor(agentName, id) }) }
 	def := "Default"
 	if list.def != "" {
@@ -1488,13 +1568,20 @@ func (w *window) modelMenuItems(m *ui.Menu, list agentModels, chosen string, age
 			msg = msg[:80] + "…"
 		}
 		m.Item(msg).Disabled(true)
+		if a.Name != "claude" {
+			m.Separator()
+			m.Item(w.t("empty.try_again")).OnClick(func() { refreshModelsOf(a, dir) })
+		}
 		return
 	}
 	modelItems(m, list.models, func(m *ui.Menu, lbl, id string) {
 		modelID := id
 		m.Item(lbl).Checked(chosen == modelID).OnClick(func() { setModel(modelID) })
 	})
-
+	if a.Name != "claude" {
+		m.Separator()
+		m.Item(w.t("menu.refresh")).OnClick(func() { refreshModelsOf(a, dir) })
+	}
 }
 
 func modelName(id string, models []agent.Model) string {

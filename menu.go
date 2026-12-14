@@ -268,9 +268,7 @@ func agentMenuItems(s Settings) []*mygo.MenuItem {
 	choose := func(name string) func(*mygo.MenuItem, *mygo.Window) {
 		return func(*mygo.MenuItem, *mygo.Window) {
 			cfg.Update(func(s *Settings) {
-				if s.AIAgent != name {
-					s.AIAgent, s.AIModel = name, ""
-				}
+				s.SwitchAgent(name)
 			})
 		}
 	}

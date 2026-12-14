@@ -183,6 +183,10 @@ type window struct {
 	repoSwitcherOpen        *ui.Signal[bool]
 	askAIOpen               *ui.Signal[bool]
 	askAIFile               *ui.Signal[*fileState]
+	askAISelection          *ui.Signal[string]
+	askAILabel              *ui.Signal[string]
+	askAIKey                *ui.Signal[string]
+	askAIScopeMode          *ui.Signal[bool]
 	askAIQuestion           *ui.Signal[string]
 	askAIAnswer             *ui.Signal[string]
 	askAIBusy               *ui.Signal[bool]
@@ -190,9 +194,51 @@ type window struct {
 	askAICancel             context.CancelFunc
 	askAIGen                uint64
 	askAIHistory            map[string][]askAITurn
+	askAIHistoryLoaded      bool
 	askAITick               *ui.Signal[int]
 	mergePROpen             *ui.Signal[bool]
 	mergePRMethod           *ui.Signal[int]
+	mergeMROpen             *ui.Signal[bool]
+	mergeMRSquash           *ui.Signal[bool]
+	mergeMRRemoveBranch     *ui.Signal[bool]
+	mrCommitSHA             *ui.Signal[string]
+	pullsFilterTab          *ui.Signal[int] // 0=Open, 1=Mine, 2=Draft, 3=Closed
+	createPROpen            *ui.Signal[bool]
+	createPRTitle           *ui.Signal[string]
+	createPRBody            *ui.Signal[string]
+	createPRBase            *ui.Signal[string]
+	createPRDraft           *ui.Signal[bool]
+	createPRBusy            *ui.Signal[bool]
+	createPRAIBusy          *ui.Signal[bool]
+	createPRErr             *ui.Signal[string]
+	fileHistoryOpen         *ui.Signal[bool]
+	fileHistoryPath         *ui.Signal[string]
+	fileHistoryCommits      *ui.Signal[[]git.Commit]
+	fileHistoryLoading      *ui.Signal[bool]
+	fileHistoryErr          *ui.Signal[string]
+	blameOpen               *ui.Signal[bool]
+	blamePath               *ui.Signal[string]
+	blameLines              *ui.Signal[[]git.BlameLine]
+	blameLoading            *ui.Signal[bool]
+	blameErr                *ui.Signal[string]
+	worktreesSig            *ui.Signal[[]git.WorktreeInfo]
+	gitWorktreesOpen        *ui.Signal[bool]
+	addWorktreeOpen         *ui.Signal[bool]
+	addWorktreePath         *ui.Signal[string]
+	addWorktreeBranch       *ui.Signal[string]
+	addWorktreeNewBranch    *ui.Signal[bool]
+	commitSignoff           *ui.Signal[bool]
+	commitNoVerify          *ui.Signal[bool]
+	rewordOpen              *ui.Signal[bool]
+	rewordMsg               *ui.Signal[string]
+	squashOpen              *ui.Signal[bool]
+	squashCount             *ui.Signal[int]
+	squashMsg               *ui.Signal[string]
+	globalSearchCase        *ui.Signal[bool]
+	globalSearchRegex       *ui.Signal[bool]
+	globalSearchScope       *ui.Signal[int] // 0=Diff Hunks, 1=Full Files
+	globalSearchReplace     *ui.Signal[string]
+	globalSearchShowReplace *ui.Signal[bool]
 	gitCheckoutFailedBranch *ui.Signal[string]
 	gitConfirmOpen          *ui.Signal[bool]
 	gitConfirmTitle         *ui.Signal[string]
@@ -475,6 +521,10 @@ func newWindow(repo *git.Repo, src source) *window {
 		repoSwitcherOpen:        ui.NewSignal(false),
 		askAIOpen:               ui.NewSignal(false),
 		askAIFile:               ui.NewSignal[*fileState](nil),
+		askAISelection:          ui.NewSignal(""),
+		askAILabel:              ui.NewSignal(""),
+		askAIKey:                ui.NewSignal(""),
+		askAIScopeMode:          ui.NewSignal(false),
 		askAIQuestion:           ui.NewSignal(""),
 		askAIAnswer:             ui.NewSignal(""),
 		askAIBusy:               ui.NewSignal(false),
@@ -483,6 +533,47 @@ func newWindow(repo *git.Repo, src source) *window {
 		askAITick:               ui.NewSignal(0),
 		mergePROpen:             ui.NewSignal(false),
 		mergePRMethod:           ui.NewSignal(0),
+		mergeMROpen:             ui.NewSignal(false),
+		mergeMRSquash:           ui.NewSignal(false),
+		mergeMRRemoveBranch:     ui.NewSignal(false),
+		mrCommitSHA:             ui.NewSignal(""),
+		pullsFilterTab:          ui.NewSignal(0),
+		createPROpen:            ui.NewSignal(false),
+		createPRTitle:           ui.NewSignal(""),
+		createPRBody:            ui.NewSignal(""),
+		createPRBase:            ui.NewSignal("main"),
+		createPRDraft:           ui.NewSignal(false),
+		createPRBusy:            ui.NewSignal(false),
+		createPRAIBusy:          ui.NewSignal(false),
+		createPRErr:             ui.NewSignal(""),
+		fileHistoryOpen:         ui.NewSignal(false),
+		fileHistoryPath:         ui.NewSignal(""),
+		fileHistoryCommits:      ui.NewSignalFunc([]git.Commit(nil), nil),
+		fileHistoryLoading:      ui.NewSignal(false),
+		fileHistoryErr:          ui.NewSignal(""),
+		blameOpen:               ui.NewSignal(false),
+		blamePath:               ui.NewSignal(""),
+		blameLines:              ui.NewSignalFunc([]git.BlameLine(nil), nil),
+		blameLoading:            ui.NewSignal(false),
+		blameErr:                ui.NewSignal(""),
+		worktreesSig:            ui.NewSignalFunc([]git.WorktreeInfo(nil), nil),
+		gitWorktreesOpen:        ui.NewSignal(true),
+		addWorktreeOpen:         ui.NewSignal(false),
+		addWorktreePath:         ui.NewSignal(""),
+		addWorktreeBranch:       ui.NewSignal(""),
+		addWorktreeNewBranch:    ui.NewSignal(true),
+		commitSignoff:           ui.NewSignal(false),
+		commitNoVerify:          ui.NewSignal(false),
+		rewordOpen:              ui.NewSignal(false),
+		rewordMsg:               ui.NewSignal(""),
+		squashOpen:              ui.NewSignal(false),
+		squashCount:             ui.NewSignal(2),
+		squashMsg:               ui.NewSignal(""),
+		globalSearchCase:        ui.NewSignal(false),
+		globalSearchRegex:       ui.NewSignal(false),
+		globalSearchScope:       ui.NewSignal(0),
+		globalSearchReplace:     ui.NewSignal(""),
+		globalSearchShowReplace: ui.NewSignal(false),
 		gitCheckoutFailedBranch: ui.NewSignal(""),
 		gitConfirmOpen:          ui.NewSignal(false),
 		gitConfirmTitle:         ui.NewSignal(""),

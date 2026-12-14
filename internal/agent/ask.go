@@ -11,6 +11,7 @@ import (
 type AskRequest struct {
 	Dir          string
 	Model        string
+	Reasoning    string
 	Path         string
 	DiffSnippet  string
 	Question     string
@@ -55,6 +56,7 @@ func Ask(ctx context.Context, a Agent, req AskRequest, progress func(string)) (s
 	structured, final, _, err := runWithSchema(ctx, a, Request{
 		Dir:          req.Dir,
 		Model:        req.Model,
+		Reasoning:    req.Reasoning,
 		CustomPrompt: req.CustomPrompt,
 		Files:        []File{{Path: req.Path, Patch: prompt}},
 	}, askSchema, askSystemPrompt, progress)

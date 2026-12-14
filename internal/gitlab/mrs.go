@@ -57,6 +57,7 @@ func (m *MergeRequest) Status() string {
 type Summary struct {
 	IID          int       `json:"iid"`
 	Title        string    `json:"title"`
+	State        string    `json:"state"`
 	WebURL       string    `json:"web_url"`
 	Draft        bool      `json:"draft"`
 	Author       User      `json:"author"`
@@ -68,10 +69,36 @@ type Summary struct {
 	Labels       []string  `json:"labels"`
 }
 
+// CreateMRRequest specifies fields for creating a GitLab Merge Request.
+type CreateMRRequest struct {
+	Title        string `json:"title"`
+	Description  string `json:"description,omitempty"`
+	SourceBranch string `json:"source_branch"`
+	TargetBranch string `json:"target_branch"`
+}
+
+// CreateMergeRequest creates a new GitLab Merge Request.
+func (c *Client) CreateMergeRequest(ctx context.Context, repo Repo, req CreateMRRequest) (*MergeRequest, error) {
+	var mr MergeRequest
+	path := fmt.Sprintf("/projects/%s/merge_requests", repo.escapedPath())
+	if err := c.do(ctx, http.MethodPost, path, req, &mr); err != nil {
+		return nil, err
+	}
+	return &mr, nil
+}
+
 // OpenMergeRequests returns the open Merge Requests for repo.
 func (c *Client) OpenMergeRequests(ctx context.Context, repo Repo) ([]Summary, error) {
+	return c.MergeRequests(ctx, repo, "opened")
+}
+
+// MergeRequests returns Merge Requests filtered by state ("opened", "closed", "merged", "all").
+func (c *Client) MergeRequests(ctx context.Context, repo Repo, state string) ([]Summary, error) {
+	if state == "" {
+		state = "opened"
+	}
 	var items []Summary
-	path := fmt.Sprintf("/projects/%s/merge_requests?state=opened&order_by=updated_at&sort=desc&per_page=100", repo.escapedPath())
+	path := fmt.Sprintf("/projects/%s/merge_requests?state=%s&order_by=updated_at&sort=desc&per_page=100", repo.escapedPath(), state)
 	if err := c.do(ctx, http.MethodGet, path, nil, &items); err != nil {
 		return nil, err
 	}
@@ -86,6 +113,35 @@ func (c *Client) MergeRequest(ctx context.Context, repo Repo, iid int) (*MergeRe
 		return nil, err
 	}
 	return &mr, nil
+}
+
+// MergeMergeRequest merges a GitLab Merge Request.
+func (c *Client) MergeMergeRequest(ctx context.Context, repo Repo, iid int, squash, removeSourceBranch bool) error {
+	path := fmt.Sprintf("/projects/%s/merge_requests/%d/merge", repo.escapedPath(), iid)
+	body := map[string]any{
+		"squash":                    squash,
+		"should_remove_source_branch": removeSourceBranch,
+	}
+	return c.do(ctx, http.MethodPut, path, body, nil)
+}
+
+// Job is a single job inside a GitLab CI pipeline.
+type Job struct {
+	ID     int    `json:"id"`
+	Name   string `json:"name"`
+	Stage  string `json:"stage"`
+	Status string `json:"status"`
+	WebURL string `json:"web_url"`
+}
+
+// PipelineJobs returns the jobs belonging to a GitLab CI pipeline.
+func (c *Client) PipelineJobs(ctx context.Context, repo Repo, pipelineID int) ([]Job, error) {
+	var jobs []Job
+	path := fmt.Sprintf("/projects/%s/pipelines/%d/jobs?per_page=100", repo.escapedPath(), pipelineID)
+	if err := c.do(ctx, http.MethodGet, path, nil, &jobs); err != nil {
+		return nil, err
+	}
+	return jobs, nil
 }
 
 // Commit is a commit in a Merge Request.

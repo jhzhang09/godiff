@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/godiff/internal/agent"
 	"github.com/egoist/godiff/internal/diff"
+	"github.com/egoist/godiff/internal/git"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -134,7 +135,7 @@ func (w *window) commitView() {
 					ui.Text(w.t("commit.desc_label")).Style(s.FontSize(fontBody), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted))
 					ui.TextInput(w.commitBody).Placeholder(func() string { return w.t("commit.desc_placeholder") }).Multiline(true).Style(s.Width(s.Fill), s.MinHeight(96))
 
-					ui.Row().Style(s.Align(s.Center), s.Gap(12)).Children(func() {
+					ui.Row().Style(s.Align(s.Center), s.Gap(12), s.Wrap(true)).Children(func() {
 						ui.Checkbox(w.commitAmend, w.t("commit.amend")).OnChange(func() {
 							if w.commitAmend.Peek() && strings.TrimSpace(w.commitSubject.Peek()) == "" && w.repo != nil {
 								if cm, err := w.repo.CommitInfo("HEAD"); err == nil {
@@ -143,6 +144,8 @@ func (w *window) commitView() {
 								}
 							}
 						})
+						ui.Checkbox(w.commitSignoff, w.t("commit.signoff"))
+						ui.Checkbox(w.commitNoVerify, w.t("commit.no_verify"))
 					})
 
 					ui.Dynamic(func() {
@@ -253,7 +256,7 @@ func (w *window) generateCommitMsg() {
 		defer cancel()
 		msg, err := agent.GenerateCommitMessage(ctx, a, agent.Request{
 			Dir:       w.repo.Root,
-			Model:     w.settingsSnapshot().ModelFor(a.Name),
+			Model:     w.effectiveModel(a),
 			Reasoning: w.effectiveReasoning(a),
 			Files:     reqFiles,
 		}, nil)
@@ -281,6 +284,10 @@ func (w *window) makeCommit() {
 	}
 	amend := w.commitAmend.Peek()
 	pushAfter := w.commitPush.Peek()
+	copts := git.CommitOptions{
+		Signoff:  w.commitSignoff.Peek(),
+		NoVerify: w.commitNoVerify.Peek(),
+	}
 	if len(paths) == 0 && !amend {
 		return
 	}
@@ -295,9 +302,9 @@ func (w *window) makeCommit() {
 		var hash, out string
 		var err, pushErr error
 		if amend {
-			hash, err = w.repo.CommitAmend(msg, paths)
+			hash, err = w.repo.CommitAmendWithOptions(msg, paths, copts)
 		} else {
-			hash, err = w.repo.CommitChanges(msg, paths)
+			hash, err = w.repo.CommitChangesWithOptions(msg, paths, copts)
 		}
 		if err == nil && pushAfter {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
